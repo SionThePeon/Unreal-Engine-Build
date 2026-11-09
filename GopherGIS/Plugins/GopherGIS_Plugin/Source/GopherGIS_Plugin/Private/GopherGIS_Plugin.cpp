@@ -6,6 +6,10 @@
 #include "Misc/MessageDialog.h"
 #include "ToolMenus.h"
 
+#include "SGopherGISPanel.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Widgets/SWindow.h"
+
 static const FName GopherGIS_PluginTabName("GopherGIS_Plugin");
 
 #define LOCTEXT_NAMESPACE "FGopherGIS_PluginModule"
@@ -45,13 +49,17 @@ void FGopherGIS_PluginModule::ShutdownModule()
 
 void FGopherGIS_PluginModule::PluginButtonClicked()
 {
-	// Put your "OnButtonClicked" stuff here
-	FText DialogText = FText::Format(
-							LOCTEXT("PluginButtonDialogText", "Add code to {0} in {1} to override this button's actions"),
-							FText::FromString(TEXT("FGopherGIS_PluginModule::PluginButtonClicked()")),
-							FText::FromString(TEXT("GopherGIS_Plugin.cpp"))
-					   );
-	FMessageDialog::Open(EAppMsgType::Ok, DialogText);
+	TSharedRef<SWindow> PanelWindow =
+		SNew(SWindow)
+		.Title(LOCTEXT("GopherGISWindowTitle", "GopherGIS"))
+		.ClientSize(FVector2D(420.0f, 260.0f))
+		.SupportsMaximize(false)
+		.SupportsMinimize(false)
+		[
+			// Create our custom widget as the window's content.
+			SNew(SGopherGISPanel)
+		];
+		FSlateApplication::Get().AddWindow(PanelWindow);
 }
 
 void FGopherGIS_PluginModule::RegisterMenus()
