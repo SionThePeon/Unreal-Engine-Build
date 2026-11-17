@@ -52,7 +52,9 @@ void FGopherGIS_PluginModule::PluginButtonClicked()
 	TSharedRef<SWindow> PanelWindow =
 		SNew(SWindow)
 		.Title(LOCTEXT("GopherGISWindowTitle", "GopherGIS"))
-		.ClientSize(FVector2D(420.0f, 260.0f))
+		.ClientSize(FVector2D(760.0f, 540.0f))
+		.MinWidth(640.0f)
+		.MinHeight(440.0f)
 		.SupportsMaximize(false)
 		.SupportsMinimize(false)
 		[
