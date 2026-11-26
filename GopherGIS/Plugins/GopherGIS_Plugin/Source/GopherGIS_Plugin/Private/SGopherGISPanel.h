@@ -16,6 +16,8 @@ public:
 	/** Builds the panel's layout */
 	void Construct(const FArguments& InArgs);
 private:
+	FReply OnPreviewClicked();
+	
 	TSharedPtr<SEditableTextBox> CoordinateTextBox;
 	TSharedPtr<SEditableTextBox> WidthTextBox;
 	TSharedPtr<SEditableTextBox> HeightTextBox;
