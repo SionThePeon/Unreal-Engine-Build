@@ -7,6 +7,7 @@
 #include "ToolMenus.h"
 
 #include "SGopherGISPanel.h"
+#include "GopherGISLibrary.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/SWindow.h"
 
@@ -30,6 +31,9 @@ void FGopherGIS_PluginModule::StartupModule()
 		FExecuteAction::CreateRaw(this, &FGopherGIS_PluginModule::PluginButtonClicked),
 		FCanExecuteAction());
 
+	// The GopherGIS DLL itself is only loaded the first time the panel fetches data.
+	GopherGISLibrary = MakeShared<FGopherGISLibrary>();
+
 	UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateRaw(this, &FGopherGIS_PluginModule::RegisterMenus));
 }
 
@@ -45,6 +49,8 @@ void FGopherGIS_PluginModule::ShutdownModule()
 	FGopherGIS_PluginStyle::Shutdown();
 
 	FGopherGIS_PluginCommands::Unregister();
+
+	GopherGISLibrary.Reset();
 }
 
 void FGopherGIS_PluginModule::PluginButtonClicked()
@@ -52,12 +58,13 @@ void FGopherGIS_PluginModule::PluginButtonClicked()
 	TSharedRef<SWindow> PanelWindow =
 		SNew(SWindow)
 		.Title(LOCTEXT("GopherGISWindowTitle", "GopherGIS"))
-		.ClientSize(FVector2D(420.0f, 260.0f))
+		.ClientSize(FVector2D(560.0f, 560.0f))
 		.SupportsMaximize(false)
 		.SupportsMinimize(false)
 		[
 			// Create our custom widget as the window's content.
 			SNew(SGopherGISPanel)
+			.Library(GopherGISLibrary)
 		];
 		FSlateApplication::Get().AddWindow(PanelWindow);
 }

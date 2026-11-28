@@ -6,6 +6,7 @@
 
 class FToolBarBuilder;
 class FMenuBuilder;
+class FGopherGISLibrary;
 
 class FGopherGIS_PluginModule : public IModuleInterface
 {
@@ -25,4 +26,7 @@ private:
 
 private:
 	TSharedPtr<class FUICommandList> PluginCommands;
+
+	/** The GopherGIS shared library (ggis_unreal.dll). Loaded the first time it's used. */
+	TSharedPtr<FGopherGISLibrary> GopherGISLibrary;
 };
