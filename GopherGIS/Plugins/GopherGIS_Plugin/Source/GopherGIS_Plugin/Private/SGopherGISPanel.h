@@ -21,15 +21,18 @@ public:
 	/** Builds the panel's layout */
 	void Construct(const FArguments& InArgs);
 private:
-	/** Reads both corners and asks GopherGIS for that box on a background thread. */
-	FReply OnFetchClicked();
+	/** Turns the coordinate, width and height into a box and asks GopherGIS for it on a background thread. */
+	FReply OnPreviewClicked();
 	void SetStatus(const FText& Text);
 
 	/** Parses "latitude, longitude". */
 	static bool ParseLatLon(const FString& Text, double& OutLat, double& OutLon);
+	/** Parses a positive number of miles. */
+	static bool ParseMiles(const FString& Text, double& OutMiles);
 
-	TSharedPtr<SEditableTextBox> TopLCoordTBox;
-	TSharedPtr<SEditableTextBox> BotRCoordTBox;
+	TSharedPtr<SEditableTextBox> CoordinateTextBox;
+	TSharedPtr<SEditableTextBox> WidthTextBox;
+	TSharedPtr<SEditableTextBox> HeightTextBox;
 	TSharedPtr<STextBlock> StatusText;
 
 	TSharedPtr<FGopherGISLibrary> Library;
