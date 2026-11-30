@@ -18,6 +18,8 @@ public class GopherGIS_Plugin : ModuleRules
 		PrivateIncludePaths.AddRange(
 			new string[] {
 				// ... add other private include paths required here ...
+				// GopherGIS bridge header, from the shared submodule (Unreal-Engine-Build/Plugins/gophergis_bridge)
+				System.IO.Path.GetFullPath(System.IO.Path.Combine(ModuleDirectory, "../../../../../Plugins/gophergis_bridge")),
 			}
 			);
 			
