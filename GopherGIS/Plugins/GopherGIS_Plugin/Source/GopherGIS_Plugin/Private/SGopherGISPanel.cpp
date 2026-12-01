@@ -5,19 +5,129 @@
 #include "Async/Async.h"
 #include "HAL/PlatformTime.h"
 #include "Styling/CoreStyle.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScaleBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "SGopherGISPanel"
 
+namespace
+{
+	FVector2D ProjectToWorldPixels(double Lat, double Lon, const FVector2D& WorldSize)
+	{
+		const double Radians = FMath::DegreesToRadians(Lat);
+		return FVector2D(
+			(Lon + 180.0) / 360.0 * WorldSize.X,
+			(0.5 - FMath::Loge(FMath::Tan(UE_DOUBLE_PI / 4.0 + Radians / 2.0)) / (2.0 * UE_DOUBLE_PI))
+				* WorldSize.Y);
+	}
+
+	bool StitchTiles(const TArray<FGopherGISTile>& Tiles, double North, double West, double South, double East,
+		FIntPoint& OutSize,
+		TArray<uint8>& OutPixels, FText& OutError)
+	{
+		const FGopherGISTile* ImageTile = Tiles.FindByPredicate([](const FGopherGISTile& Tile)
+		{
+			return !Tile.Pixels.IsEmpty();
+		});
+		if (!ImageTile)
+		{
+			OutError = LOCTEXT("NoPreviewPixels", "No tile images were available for the preview.");
+			return false;
+		}
+
+		constexpr int32 BytesPerPixel = 4;
+		constexpr int32 MaxPreviewDimension = 4096;
+		const int32 TileWidth = ImageTile->Width;
+		const int32 TileHeight = ImageTile->Height;
+		if (TileWidth <= 0 || TileHeight <= 0 ||
+			TileWidth > MaxPreviewDimension || TileHeight > MaxPreviewDimension)
+		{
+			OutError = LOCTEXT("InvalidPreviewTileSize", "The preview received an unsupported tile size.");
+			return false;
+		}
+
+		const int32 TileRowBytes = TileWidth * BytesPerPixel;
+		FIntPoint MinTile(ImageTile->X, ImageTile->Y);
+		FIntPoint MaxTile = MinTile;
+		for (const FGopherGISTile& Tile : Tiles)
+		{
+			if (Tile.Zoom != ImageTile->Zoom || (!Tile.Pixels.IsEmpty() &&
+				(Tile.Width != TileWidth || Tile.Height != TileHeight || Tile.Pixels.Num() != TileRowBytes * TileHeight)))
+			{
+				OutError = LOCTEXT("IncompatiblePreviewTiles", "The preview requires tiles of the same size and zoom.");
+				return false;
+			}
+			MinTile.X = FMath::Min(MinTile.X, Tile.X);
+			MinTile.Y = FMath::Min(MinTile.Y, Tile.Y);
+			MaxTile.X = FMath::Max(MaxTile.X, Tile.X);
+			MaxTile.Y = FMath::Max(MaxTile.Y, Tile.Y);
+		}
+
+		const double TilesPerAxis = FMath::Pow(2.0, ImageTile->Zoom);
+		const FVector2D WorldSize(TilesPerAxis * TileWidth, TilesPerAxis * TileHeight);
+		const FVector2D TopLeft = ProjectToWorldPixels(North, West, WorldSize);
+		const FVector2D BottomRight = ProjectToWorldPixels(South, East, WorldSize);
+		const int64 Left = FMath::Max(FMath::FloorToInt64(TopLeft.X), int64(MinTile.X) * TileWidth);
+		const int64 Top = FMath::Max(FMath::FloorToInt64(TopLeft.Y), int64(MinTile.Y) * TileHeight);
+		const int64 Right = FMath::Min(FMath::CeilToInt64(BottomRight.X), (int64(MaxTile.X) + 1) * TileWidth);
+		const int64 Bottom = FMath::Min(FMath::CeilToInt64(BottomRight.Y), (int64(MaxTile.Y) + 1) * TileHeight);
+		const int64 Width = Right - Left;
+		const int64 Height = Bottom - Top;
+		if (Width <= 0 || Height <= 0)
+		{
+			OutError = LOCTEXT("PreviewOutsideTiles", "The selected area does not overlap any returned tiles.");
+			return false;
+		}
+		if (Width > MaxPreviewDimension || Height > MaxPreviewDimension)
+		{
+			OutError = LOCTEXT("PreviewTooLarge", "The tile image exceeds the 4096-pixel preview limit. Try a smaller area.");
+			return false;
+		}
+
+		OutSize = FIntPoint(int32(Width), int32(Height));
+		const int32 ImageRowBytes = OutSize.X * BytesPerPixel;
+		OutPixels.SetNumZeroed(ImageRowBytes * OutSize.Y);
+		for (const FGopherGISTile& Tile : Tiles)
+		{
+			if (Tile.Pixels.IsEmpty())
+			{
+				continue;
+			}
+
+			const int64 TileLeft = int64(Tile.X) * TileWidth;
+			const int64 TileTop = int64(Tile.Y) * TileHeight;
+			const int64 CopyLeft = FMath::Max(Left, TileLeft);
+			const int64 CopyRight = FMath::Min(Right, TileLeft + TileWidth);
+			if (CopyLeft >= CopyRight)
+			{
+				continue;
+			}
+
+			const int32 RowBytes = int32(CopyRight - CopyLeft) * BytesPerPixel;
+			const int64 CopyBottom = FMath::Min(Bottom, TileTop + TileHeight);
+			for (int64 Row = FMath::Max(Top, TileTop); Row < CopyBottom; ++Row)
+			{
+				const int64 DestinationOffset = (Row - Top) * ImageRowBytes + (CopyLeft - Left) * BytesPerPixel;
+				const int64 SourceOffset = (Row - TileTop) * TileRowBytes + (CopyLeft - TileLeft) * BytesPerPixel;
+				FMemory::Memcpy(OutPixels.GetData() + DestinationOffset,
+					Tile.Pixels.GetData() + SourceOffset, RowBytes);
+			}
+		}
+		return true;
+	}
+}
+
 void SGopherGISPanel::Construct(const FArguments& InArgs)
 {
 	Library = InArgs._Library;
+	PreviewBrush.DrawAs = ESlateBrushDrawType::Image;
 
 	// Keep the three text inputs consistent and leave their values available for future previews.
 	auto MakeField = [](const FText& Label, const FText& Hint, TSharedPtr<SEditableTextBox>& TextBox)
@@ -115,17 +225,32 @@ void SGopherGISPanel::Construct(const FArguments& InArgs)
 				.FillHeight(1.0f)
 				[
 					SNew(SBorder)
-					.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-					.BorderBackgroundColor(FLinearColor(0.22f, 0.22f, 0.22f, 1.0f))
+					.BorderImage(FCoreStyle::Get().GetBrush("NoBrush"))
 					.Padding(0.0f)
 					[
-						// Until the preview image is built, this lists the fetched tiles.
+						SNew(SScaleBox)
+						.Stretch(EStretch::ScaleToFit)
+						.StretchDirection(EStretchDirection::Both)
+						[
+							SAssignNew(PreviewImage, SImage)
+							.Image(&PreviewBrush)
+							.Visibility(EVisibility::Collapsed)
+						]
+					]
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0.0f, 8.0f, 0.0f, 0.0f)
+				[
+					SNew(SBox)
+					.MaxDesiredHeight(120.0f)
+					[
 						SNew(SScrollBox)
 						+ SScrollBox::Slot()
 						.Padding(8.0f)
 						[
 							SAssignNew(StatusText, STextBlock)
-							.Text(LOCTEXT("StatusHint", "Enter the center coordinate (latitude, longitude) and the width and height in miles, then click Preview."))
+							.Text(LOCTEXT("StatusHint", "Enter the center coordinate (latitude, longitude) and the width and height in miles, then click Preview.\nLatitude must be within -85 to 85 degrees and longitude within -180 to 180 degrees. Width and height must each be greater than 0 miles and keep the area within those bounds."))
 							.AutoWrapText(true)
 							.Font(FCoreStyle::GetDefaultFontStyle("Mono", 9))
 						]
@@ -162,6 +287,24 @@ void SGopherGISPanel::SetStatus(const FText& Text)
 	{
 		StatusText->SetText(Text);
 	}
+}
+
+bool SGopherGISPanel::UpdatePreviewImage(FIntPoint Size, const TArray<uint8>& Pixels)
+{
+	UTexture2D* Texture = nullptr;
+	if (!Pixels.IsEmpty())
+	{
+		Texture = UTexture2D::CreateTransient(Size.X, Size.Y, PF_R8G8B8A8, NAME_None,
+			TConstArrayView64<uint8>(Pixels.GetData(), Pixels.Num()));
+	}
+
+	PreviewBrush.SetResourceObject(Texture);
+	PreviewBrush.SetImageSize(Texture ? FVector2D(Size.X, Size.Y) : FVector2D::ZeroVector);
+	PreviewTexture.Reset(Texture);
+	PreviewImage->SetDesiredSizeOverride(TOptional<FVector2D>(PreviewBrush.GetImageSize()));
+	PreviewImage->SetVisibility(Texture ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
+	PreviewImage->Invalidate(EInvalidateWidgetReason::Layout | EInvalidateWidgetReason::Paint);
+	return Pixels.IsEmpty() || Texture != nullptr;
 }
 
 FReply SGopherGISPanel::OnPreviewClicked()
@@ -206,6 +349,7 @@ FReply SGopherGISPanel::OnPreviewClicked()
 	}
 
 	bIsFetching = true;
+	UpdatePreviewImage(FIntPoint::ZeroValue, {});
 	SetStatus(LOCTEXT("Fetching", "Fetching GopherGIS data..."));
 
 	// Downloading blocks, so run it on a background thread and report back on the game thread.
@@ -220,8 +364,13 @@ FReply SGopherGISPanel::OnPreviewClicked()
 		const double Elapsed = FPlatformTime::Seconds() - StartSeconds;
 
 		FString Message;
+		FIntPoint PreviewSize = FIntPoint::ZeroValue;
+		TArray<uint8> PreviewPixels;
 		if (bOk)
 		{
+			FText PreviewError;
+			const bool bHasPreview = StitchTiles(Tiles, TopLeftLat, TopLeftLon, BotRightLat, BotRightLon,
+				PreviewSize, PreviewPixels, PreviewError);
 			int32 Downloaded = 0;
 			FString Lines;
 			for (const FGopherGISTile& Tile : Tiles)
@@ -249,17 +398,27 @@ FReply SGopherGISPanel::OnPreviewClicked()
 			}
 			Message = FString::Printf(TEXT("Area: %.6f, %.6f  to  %.6f, %.6f\nFetched %d tile(s), %d with images, in %.1f s\n\n%s"),
 				TopLeftLat, TopLeftLon, BotRightLat, BotRightLon, Tiles.Num(), Downloaded, Elapsed, *Lines);
+			if (!bHasPreview)
+			{
+				Message = PreviewError.ToString() + TEXT("\n") + Message;
+			}
 		}
 		else
 		{
 			Message = FString::Printf(TEXT("Error: %s"), *Error);
 		}
 
-		AsyncTask(ENamedThreads::GameThread, [WeakPanel, Message = MoveTemp(Message)]()
+		AsyncTask(ENamedThreads::GameThread,
+			[WeakPanel, Message = MoveTemp(Message), PreviewSize, PreviewPixels = MoveTemp(PreviewPixels)]() mutable
 		{
 			if (TSharedPtr<SGopherGISPanel> Panel = WeakPanel.Pin())
 			{
 				Panel->bIsFetching = false;
+				if (!Panel->UpdatePreviewImage(PreviewSize, PreviewPixels))
+				{
+					Message = LOCTEXT("PreviewTextureFailed", "Could not create the preview texture.").ToString()
+						+ TEXT("\n") + Message;
+				}
 				Panel->SetStatus(FText::FromString(Message));
 			}
 		});

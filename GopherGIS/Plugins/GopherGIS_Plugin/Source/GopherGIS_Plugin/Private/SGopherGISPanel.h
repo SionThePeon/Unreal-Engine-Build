@@ -1,10 +1,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/Texture2D.h"
 #include "Input/Reply.h"
+#include "Styling/SlateBrush.h"
+#include "UObject/StrongObjectPtr.h"
 #include "Widgets/SCompoundWidget.h"
 
 class SEditableTextBox;
+class SImage;
 class STextBlock;
 class FGopherGISLibrary;
 
@@ -24,6 +28,7 @@ private:
 	/** Turns the coordinate, width and height into a box and asks GopherGIS for it on a background thread. */
 	FReply OnPreviewClicked();
 	void SetStatus(const FText& Text);
+	bool UpdatePreviewImage(FIntPoint Size, const TArray<uint8>& Pixels);
 
 	/** Parses "latitude, longitude". */
 	static bool ParseLatLon(const FString& Text, double& OutLat, double& OutLon);
@@ -34,6 +39,9 @@ private:
 	TSharedPtr<SEditableTextBox> WidthTextBox;
 	TSharedPtr<SEditableTextBox> HeightTextBox;
 	TSharedPtr<STextBlock> StatusText;
+	TStrongObjectPtr<UTexture2D> PreviewTexture;
+	FSlateBrush PreviewBrush;
+	TSharedPtr<SImage> PreviewImage;
 
 	TSharedPtr<FGopherGISLibrary> Library;
 	bool bIsFetching = false;
