@@ -19,6 +19,7 @@
 
 namespace
 {
+	/** Converts latitude and longitude in degrees to Web Mercator pixel coordinates. */
 	FVector2D ProjectToWorldPixels(double Lat, double Lon, const FVector2D& WorldSize)
 	{
 		const double Radians = FMath::DegreesToRadians(Lat);
@@ -28,6 +29,18 @@ namespace
 				* WorldSize.Y);
 	}
 
+	/**
+	 * Combines tiles into one RGBA image cropped to the requested area.
+	 * @param Tiles Map tiles returned by GopherGIS.
+	 * @param North Northern latitude in degrees.
+	 * @param West Western longitude in degrees.
+	 * @param South Southern latitude in degrees.
+	 * @param East Eastern longitude in degrees.
+	 * @param[out] OutSize Width and height of the preview in pixels.
+	 * @param[out] OutPixels RGBA pixels in row order.
+	 * @param[out] OutError Message to show if the preview could not be built.
+	 * @return True if a preview was built.
+	 */
 	bool StitchTiles(const TArray<FGopherGISTile>& Tiles, double North, double West, double South, double East,
 		FIntPoint& OutSize,
 		TArray<uint8>& OutPixels, FText& OutError)

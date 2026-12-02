@@ -12,6 +12,7 @@ class SImage;
 class STextBlock;
 class FGopherGISLibrary;
 
+/** Unreal Editor panel for previewing map imagery around a coordinate. */
 class SGopherGISPanel : public SCompoundWidget
 {
 public:
@@ -22,17 +23,27 @@ public:
 		SLATE_ARGUMENT(TSharedPtr<FGopherGISLibrary>, Library)
 	SLATE_END_ARGS()
 
-	/** Builds the panel's layout */
+	/** Builds the inputs, preview image, and status area. */
 	void Construct(const FArguments& InArgs);
 private:
-	/** Turns the coordinate, width and height into a box and asks GopherGIS for it on a background thread. */
+	/** Checks the inputs and fetches tiles in the background. */
 	FReply OnPreviewClicked();
+
+	/** Shows a progress message, error, or tile summary below the preview. */
 	void SetStatus(const FText& Text);
+
+	/**
+	 * Displays the RGBA pixels as a texture. An empty pixel array clears the preview.
+	 * @param Size Image width and height in pixels.
+	 * @param Pixels RGBA image data, with four bytes per pixel.
+	 * @return False if the texture could not be created.
+	 */
 	bool UpdatePreviewImage(FIntPoint Size, const TArray<uint8>& Pixels);
 
-	/** Parses "latitude, longitude". */
+	/** Reads a comma-separated coordinate and checks that it is within map bounds. */
 	static bool ParseLatLon(const FString& Text, double& OutLat, double& OutLon);
-	/** Parses a positive number of miles. */
+
+	/** Reads a distance in miles and returns false if it is zero, negative, or invalid. */
 	static bool ParseMiles(const FString& Text, double& OutMiles);
 
 	TSharedPtr<SEditableTextBox> CoordinateTextBox;
