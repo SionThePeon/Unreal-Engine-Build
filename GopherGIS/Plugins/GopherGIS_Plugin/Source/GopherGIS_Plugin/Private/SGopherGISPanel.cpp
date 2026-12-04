@@ -1,9 +1,13 @@
 #include "SGopherGISPanel.h"
 
 #include "GopherGISLibrary.h"
+#include "GopherGISTerrainBuilder.h"
 
+#include "Editor.h"
+#include "ScopedTransaction.h"
 #include "Async/Async.h"
 #include "HAL/PlatformTime.h"
+#include "HAL/PlatformProcess.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
@@ -205,10 +209,26 @@ void SGopherGISPanel::Construct(const FArguments& InArgs)
 						{
 							return bIsFetching ? LOCTEXT("FetchingButton", "Fetching...") : LOCTEXT("PreviewButton", "Preview");
 						})
-						.IsEnabled_Lambda([this]() { return !bIsFetching; })
+						.IsEnabled_Lambda([this]() { return !bIsFetching && !bIsGenerating; }) //Blocks if currently generating.
 						// Fetches the area's GopherGIS data through the shared gophergis_bridge library.
 						.OnClicked(this, &SGopherGISPanel::OnPreviewClicked)
 					]
+					+ SVerticalBox::Slot()
+					.FillHeight(1.0f)
+					.Padding(0.0f,12.0f,0.0f,0.0f)
+					.HAlign(HAlign_Left)
+					.VAlign(VAlign_Bottom)
+					[
+						SNew(SButton)
+						.ContentPadding(FMargin(24.0f,8.0f))
+						.Text_Lambda([this]()
+					{
+						return bIsGenerating ? LOCTEXT("GeneratingButton","Generating...") : LOCTEXT("GenerateButton","Generate");
+					})
+					.IsEnabled_Lambda([this]() {return !bIsGenerating && !bIsFetching && PreviewTexture.IsValid(); }) //Blocks if currently fetching.
+					.OnClicked(this, &SGopherGISPanel::OnGenerateClicked)
+					]
+
 				]
 			]
 			+ SHorizontalBox::Slot()
@@ -309,7 +329,7 @@ bool SGopherGISPanel::UpdatePreviewImage(FIntPoint Size, const TArray<uint8>& Pi
 
 FReply SGopherGISPanel::OnPreviewClicked()
 {
-	if (bIsFetching)
+	if (bIsFetching || bIsGenerating)
 	{
 		return FReply::Handled();
 	}
@@ -349,6 +369,10 @@ FReply SGopherGISPanel::OnPreviewClicked()
 	}
 
 	bIsFetching = true;
+
+	PreviewWidthMiles = WidthMiles;
+	PreviewHeightMiles = HeightMiles;
+
 	UpdatePreviewImage(FIntPoint::ZeroValue, {});
 	SetStatus(LOCTEXT("Fetching", "Fetching GopherGIS data..."));
 
@@ -426,5 +450,32 @@ FReply SGopherGISPanel::OnPreviewClicked()
 
 	return FReply::Handled();
 }
+
+FReply SGopherGISPanel::OnGenerateClicked()
+{
+	if (bIsGenerating || bIsFetching){
+		return FReply::Handled();
+	}
+
+	if (!PreviewTexture.IsValid()){
+		SetStatus(LOCTEXT("GenerateNeedsPreview", "Click Preview first, then Generate."));
+		return FReply::Handled();
+	}
+
+	FGopherGISTerrainRequest Request;
+	Request.WidthMiles = PreviewWidthMiles; //Copy in the east-west size that was saved in the preview so the plane matches the image.
+	Request.HeightMiles = PreviewHeightMiles; //Same thing, but for the north-south size
+	Request.Texture = PreviewTexture.Get(); //Give builder the satellite image texture.
+
+	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr; //Get current open world, if no world, use nullptr.
+
+	const FScopedTransaction Transaction(LOCTEXT("GenerateTransaction", "Generate GopherGIS Terrain")); /* Starts an "undo group", 
+																										everything changed until this variable is out of scope will be undone with one Ctrl+Z */
+	const FGopherGISTerrainResult Result = FGopherGISTerrainBuilder::Build(World, Request); //ASk builder to create actors, returns a struct describing the outcome.
+
+	SetStatus(Result.Message);
+	return FReply::Handled();
+}
+
 
 #undef LOCTEXT_NAMESPACE

@@ -25,8 +25,23 @@ public:
 	/** Builds the panel's layout */
 	void Construct(const FArguments& InArgs);
 private:
+<<<<<<< Updated upstream
 	/** Turns the coordinate, width and height into a box and asks GopherGIS for it on a background thread. */
 	FReply OnPreviewClicked();
+=======
+	/** Size of the area the current preview shows in miles */
+	double PreviewWidthMiles = 0.0;
+	double PreviewHeightMiles = 0.0;
+	
+	/** Checks the inputs and fetches tiles in the background. */
+	FReply OnPreviewClicked();
+
+	/**Creates a new gameobject with a texture that displays the preview image. */
+	FReply OnGenerateClicked();
+
+
+	/** Shows a progress message, error, or tile summary below the preview. */
+>>>>>>> Stashed changes
 	void SetStatus(const FText& Text);
 	bool UpdatePreviewImage(FIntPoint Size, const TArray<uint8>& Pixels);
 
@@ -45,4 +60,5 @@ private:
 
 	TSharedPtr<FGopherGISLibrary> Library;
 	bool bIsFetching = false;
+	bool bIsGenerating = false;
 };
