@@ -1,2 +1,34 @@
 # Unreal-Engine-Build
-Build that used for development for plugin
+Unreal Editor project for the GopherGIS plugin.
+
+## Generate textured terrain in GopherGIS
+
+Enter the center as latitude and longitude, then enter width and height in miles. **Preview** caps each side at 2.0 miles. Once the satellite imagery appears, click **Generate**. On Windows, the plugin tries USGS 3DEP first and falls back to AWS Terrain Tiles when 3DEP data is unavailable. Try center `44.972490, -93.235428`, width `1.43`, and height `0.88`.
+
+USGS 3DEP can produce more detailed terrain in U.S. areas with high-resolution coverage. The improvement depends on the local source data and the size of your selection. Both providers use a 505 × 505 heightmap, so smaller selections can preserve finer details. [USGS elevation products and coverage](https://www.usgs.gov/3d-elevation-program/about-3dep-products-services)
+
+Generate creates a native Unreal Landscape called `GopherGIS_Terrain` and applies the satellite imagery. If the level has a previously generated GopherGIS plane, Generate replaces it with a Landscape centered at the same horizontal location. After generation, the editor selects the Landscape and frames it in the viewport. Running Generate again updates the Landscape's base elevation layer. Use a separate edit layer for sculpting you want to keep through regeneration. Open **Landscape → Sculpt** to edit it. Save the level and generated material and texture under **Content → GopherGIS** to keep it.
+
+## Terrain examples
+
+These are 505 × 505 heightmaps exported from AWS Terrain Tiles. Lighter pixels represent higher ground within each selection.
+
+| Minneapolis, Minnesota | Mount Everest |
+| --- | --- |
+| ![Minneapolis elevation heightmap](terrain-sample.png) | ![Mount Everest elevation heightmap](docs/images/everest-heightmap.png) |
+| Center `44.972490, -93.235428` · 1.43 × 0.88 mi | Center `27.988100, 86.925000` · 1.70 × 1.70 mi |
+
+## Manual Landscape import
+
+Use the same center, width and height as the GopherGIS imagery preview. From the repository root, run this in Windows PowerShell. The script uses the same 3DEP and AWS fallback as the panel.
+
+```powershell
+New-Item -ItemType Directory -Path build -Force | Out-Null
+.\tools\Export-TerrariumLandscape.ps1 -Latitude 44.972490 -Longitude -93.235428 -WidthMiles 1.43 -HeightMiles 0.88 -Output build\terrain-sample.png
+```
+
+1. In Unreal Editor, open **Landscape → Manage → New Landscape → Import from File** and choose the 16-bit grayscale PNG. Use the full 505 × 505 resolution. One valid layout uses 63 quads per section, one section per component and 8 × 8 components.
+2. With zero rotation, set X scale to `landscape.eastWestScale` and Y scale to `landscape.northSouthScale` from the JSON. Set Z scale to `landscape.zScale` and the Landscape actor's Z location to `landscape.actorZCm` for elevations relative to the source zero.
+3. Place or rotate the Landscape to match your scene. The PNG runs west to east across columns and north to south down rows. Confirm the northwest corner using a recognizable feature before overlaying the imagery.
+
+The JSON records the exact selection bounds and the elevation range of the exported samples. The Landscape uses the panel's width and height in miles, with samples evenly spaced in Web Mercator across that footprint. Use the same projected bounds for the imagery material. The existing preview rounds its crop outward to full imagery pixels. For precise alignment, map the Landscape bounds into the preview texture using its actual crop edges. In imagery world pixels, use `u = (x - cropLeft) / (cropRight - cropLeft)` and `v = (y - cropTop) / (cropBottom - cropTop)`.
