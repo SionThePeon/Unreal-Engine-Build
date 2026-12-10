@@ -1,0 +1,25 @@
+﻿{
+    "boundsDegrees":  {
+                          "north":  44.9788939589777,
+                          "west":  -93.250039281404113,
+                          "south":  44.9660860410223,
+                          "east":  -93.220816718595884
+                      },
+    "projection":  "EPSG:3857",
+    "normalizedMercator":  {
+                               "left":  0.24097211310721078,
+                               "top":  0.35980793400923539,
+                               "right":  0.24105328689278921,
+                               "bottom":  0.35985822412259882
+                           },
+    "terrariumZoom":  15,
+    "samplesPerAxis":  505,
+    "minElevationMeters":  219.84857311659394,
+    "maxElevationMeters":  265.26520307519445,
+    "landscape":  {
+                      "eastWestScale":  456.61942857142856,
+                      "northSouthScale":  280.99657142857143,
+                      "zScale":  8.87057089295928,
+                      "actorZCm":  24255.72346025697
+                  }
+}

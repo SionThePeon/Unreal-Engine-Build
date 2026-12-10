@@ -6,8 +6,12 @@
 #include "Editor.h"
 #include "ScopedTransaction.h"
 #include "Async/Async.h"
+#include "Async/InheritedContext.h"
+#include "HAL/FileManager.h"
 #include "HAL/PlatformTime.h"
 #include "HAL/PlatformProcess.h"
+#include "Interfaces/IPluginManager.h"
+#include "Misc/Paths.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
@@ -23,6 +27,37 @@
 
 namespace
 {
+	constexpr double MaxAreaSideMiles = 2.0;
+
+	FString DescribeTiles(const TArray<FGopherGISTile>& Tiles, const FVector4d& Bounds, double Elapsed)
+	{
+		int32 Downloaded = 0;
+		FString Lines;
+		for (const FGopherGISTile& Tile : Tiles)
+		{
+			const int32 PixelCount = Tile.Pixels.Num() / 4;
+			if (PixelCount == 0)
+			{
+				Lines += FString::Printf(TEXT("Tile %d, %d  zoom %d  (no image)\n"), Tile.X, Tile.Y, Tile.Zoom);
+				continue;
+			}
+
+			uint64 Red = 0, Green = 0, Blue = 0;
+			for (int32 Pixel = 0; Pixel < PixelCount; ++Pixel)
+			{
+				Red += Tile.Pixels[Pixel * 4];
+				Green += Tile.Pixels[Pixel * 4 + 1];
+				Blue += Tile.Pixels[Pixel * 4 + 2];
+			}
+			++Downloaded;
+			Lines += FString::Printf(TEXT("Tile %d, %d  zoom %d  %dx%d  avg color (%d, %d, %d)\n"),
+				Tile.X, Tile.Y, Tile.Zoom, Tile.Width, Tile.Height,
+				int32(Red / PixelCount), int32(Green / PixelCount), int32(Blue / PixelCount));
+		}
+		return FString::Printf(TEXT("Area: %.6f, %.6f  to  %.6f, %.6f\nFetched %d tile(s), %d with images, in %.1f s\n\n%s"),
+			Bounds.X, Bounds.Y, Bounds.Z, Bounds.W, Tiles.Num(), Downloaded, Elapsed, *Lines);
+	}
+
 	FVector2D ProjectToWorldPixels(double Lat, double Lon, const FVector2D& WorldSize)
 	{
 		const double Radians = FMath::DegreesToRadians(Lat);
@@ -34,7 +69,7 @@ namespace
 
 	bool StitchTiles(const TArray<FGopherGISTile>& Tiles, double North, double West, double South, double East,
 		FIntPoint& OutSize,
-		TArray<uint8>& OutPixels, FText& OutError)
+		TArray<uint8>& OutPixels, FBox2D& OutUVs, FText& OutError)
 	{
 		const FGopherGISTile* ImageTile = Tiles.FindByPredicate([](const FGopherGISTile& Tile)
 		{
@@ -96,6 +131,9 @@ namespace
 		}
 
 		OutSize = FIntPoint(int32(Width), int32(Height));
+		const FVector2D CropOrigin(Left, Top);
+		const FVector2D CropSize(Width, Height);
+		OutUVs = FBox2D((TopLeft - CropOrigin) / CropSize, (BottomRight - CropOrigin) / CropSize);
 		const int32 ImageRowBytes = OutSize.X * BytesPerPixel;
 		OutPixels.SetNumZeroed(ImageRowBytes * OutSize.Y);
 		for (const FGopherGISTile& Tile : Tiles)
@@ -188,14 +226,14 @@ void SGopherGISPanel::Construct(const FArguments& InArgs)
 					.AutoHeight()
 					.Padding(0.0f, 0.0f, 0.0f, 24.0f)
 					[
-						MakeField(LOCTEXT("WidthLabel", "Width"),
-							LOCTEXT("WidthHint", "Enter area width"), WidthTextBox)
+						MakeField(LOCTEXT("WidthLabel", "Width (miles)"),
+							LOCTEXT("WidthHint", "Maximum 2 miles"), WidthTextBox)
 					]
 					+ SVerticalBox::Slot()
 					.AutoHeight()
 					[
-						MakeField(LOCTEXT("HeightLabel", "Height"),
-							LOCTEXT("HeightHint", "Enter area height"), HeightTextBox)
+						MakeField(LOCTEXT("HeightLabel", "Height (miles)"),
+							LOCTEXT("HeightHint", "Maximum 2 miles"), HeightTextBox)
 					]
 					+ SVerticalBox::Slot()
 					.FillHeight(1.0f)
@@ -207,7 +245,11 @@ void SGopherGISPanel::Construct(const FArguments& InArgs)
 						.ContentPadding(FMargin(24.0f, 8.0f))
 						.Text_Lambda([this]()
 						{
-							return bIsFetching ? LOCTEXT("FetchingButton", "Fetching...") : LOCTEXT("PreviewButton", "Preview");
+							if (bIsFetching)
+							{
+								return LOCTEXT("FetchingButton", "Fetching...");
+							}
+							return LOCTEXT("PreviewButton", "Preview");
 						})
 						.IsEnabled_Lambda([this]() { return !bIsFetching && !bIsGenerating; }) //Blocks if currently generating.
 						// Fetches the area's GopherGIS data through the shared gophergis_bridge library.
@@ -222,9 +264,13 @@ void SGopherGISPanel::Construct(const FArguments& InArgs)
 						SNew(SButton)
 						.ContentPadding(FMargin(24.0f,8.0f))
 						.Text_Lambda([this]()
-					{
-						return bIsGenerating ? LOCTEXT("GeneratingButton","Generating...") : LOCTEXT("GenerateButton","Generate");
-					})
+						{
+							if (bIsGenerating)
+							{
+								return LOCTEXT("GeneratingButton", "Generating...");
+							}
+							return LOCTEXT("GenerateButton", "Generate");
+						})
 					.IsEnabled_Lambda([this]() {return !bIsGenerating && !bIsFetching && PreviewTexture.IsValid(); }) //Blocks if currently fetching.
 					.OnClicked(this, &SGopherGISPanel::OnGenerateClicked)
 					]
@@ -270,7 +316,10 @@ void SGopherGISPanel::Construct(const FArguments& InArgs)
 						.Padding(8.0f)
 						[
 							SAssignNew(StatusText, STextBlock)
-							.Text(LOCTEXT("StatusHint", "Enter the center coordinate (latitude, longitude) and the width and height in miles, then click Preview.\nLatitude must be within -85 to 85 degrees and longitude within -180 to 180 degrees. Width and height must each be greater than 0 miles and keep the area within those bounds."))
+							.Text(LOCTEXT("StatusHint",
+								"Enter the center coordinate (latitude, longitude) and the width and height in miles, then click Preview.\n"
+								"Each side is capped at 2 miles to retain elevation detail. Latitude must be within -85 to 85 degrees and longitude within -180 to 180 degrees.\n"
+								"Generate tries USGS 3DEP for elevation and uses AWS Terrain Tiles when 3DEP data is unavailable."))
 							.AutoWrapText(true)
 							.Font(FCoreStyle::GetDefaultFontStyle("Mono", 9))
 						]
@@ -298,7 +347,7 @@ bool SGopherGISPanel::ParseLatLon(const FString& Text, double& OutLat, double& O
 
 bool SGopherGISPanel::ParseMiles(const FString& Text, double& OutMiles)
 {
-	return LexTryParseString(OutMiles, *Text.TrimStartAndEnd()) && OutMiles > 0.0;
+	return LexTryParseString(OutMiles, *Text.TrimStartAndEnd()) && FMath::IsFinite(OutMiles) && OutMiles > 0.0;
 }
 
 void SGopherGISPanel::SetStatus(const FText& Text)
@@ -309,7 +358,7 @@ void SGopherGISPanel::SetStatus(const FText& Text)
 	}
 }
 
-bool SGopherGISPanel::UpdatePreviewImage(FIntPoint Size, const TArray<uint8>& Pixels)
+bool SGopherGISPanel::UpdatePreviewImage(FIntPoint Size, TArray<uint8> Pixels)
 {
 	UTexture2D* Texture = nullptr;
 	if (!Pixels.IsEmpty())
@@ -319,12 +368,25 @@ bool SGopherGISPanel::UpdatePreviewImage(FIntPoint Size, const TArray<uint8>& Pi
 	}
 
 	PreviewBrush.SetResourceObject(Texture);
-	PreviewBrush.SetImageSize(Texture ? FVector2D(Size.X, Size.Y) : FVector2D::ZeroVector);
 	PreviewTexture.Reset(Texture);
+	const bool bSuccess = Pixels.IsEmpty() || Texture != nullptr;
+	if (Texture)
+	{
+		PreviewSize = Size;
+		PreviewPixels = MoveTemp(Pixels);
+		PreviewBrush.SetImageSize(FVector2D(Size.X, Size.Y));
+		PreviewImage->SetVisibility(EVisibility::HitTestInvisible);
+	}
+	else
+	{
+		PreviewSize = FIntPoint::ZeroValue;
+		PreviewPixels.Empty();
+		PreviewBrush.SetImageSize(FVector2D::ZeroVector);
+		PreviewImage->SetVisibility(EVisibility::Collapsed);
+	}
 	PreviewImage->SetDesiredSizeOverride(TOptional<FVector2D>(PreviewBrush.GetImageSize()));
-	PreviewImage->SetVisibility(Texture ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
 	PreviewImage->Invalidate(EInvalidateWidgetReason::Layout | EInvalidateWidgetReason::Paint);
-	return Pixels.IsEmpty() || Texture != nullptr;
+	return bSuccess;
 }
 
 FReply SGopherGISPanel::OnPreviewClicked()
@@ -345,6 +407,20 @@ FReply SGopherGISPanel::OnPreviewClicked()
 	{
 		SetStatus(LOCTEXT("BadSize", "Width and height must be positive numbers of miles, e.g. 1.43 and 0.88"));
 		return FReply::Handled();
+	}
+
+	const bool bWidthClamped = WidthMiles > MaxAreaSideMiles;
+	const bool bHeightClamped = HeightMiles > MaxAreaSideMiles;
+	const FText ClampedSideText = FText::FromString(FString::Printf(TEXT("%.1f"), MaxAreaSideMiles));
+	if (bWidthClamped)
+	{
+		WidthMiles = MaxAreaSideMiles;
+		WidthTextBox->SetText(ClampedSideText);
+	}
+	if (bHeightClamped)
+	{
+		HeightMiles = MaxAreaSideMiles;
+		HeightTextBox->SetText(ClampedSideText);
 	}
 
 	// Coordinate is the center of the area. Turn the width and height (miles) into degrees:
@@ -370,58 +446,35 @@ FReply SGopherGISPanel::OnPreviewClicked()
 
 	bIsFetching = true;
 
-	PreviewWidthMiles = WidthMiles;
-	PreviewHeightMiles = HeightMiles;
-
 	UpdatePreviewImage(FIntPoint::ZeroValue, {});
 	SetStatus(LOCTEXT("Fetching", "Fetching GopherGIS data..."));
 
 	// Downloading blocks, so run it on a background thread and report back on the game thread.
 	TWeakPtr<SGopherGISPanel> WeakPanel = StaticCastSharedRef<SGopherGISPanel>(AsShared());
 	TSharedPtr<FGopherGISLibrary> Lib = Library;
-	Async(EAsyncExecution::Thread, [WeakPanel, Lib, TopLeftLat, TopLeftLon, BotRightLat, BotRightLon]()
+	const FVector4d ExportArea(CenterLat, CenterLon, WidthMiles, HeightMiles);
+	const FVector4d Bounds(TopLeftLat, TopLeftLon, BotRightLat, BotRightLon);
+	UE::FInheritedContextBase Context;
+	Context.CaptureInheritedContext();
+	Async(EAsyncExecution::Thread, [WeakPanel, Lib, Bounds,
+		ExportArea, bAreaClamped = bWidthClamped || bHeightClamped, Context = MoveTemp(Context)]() mutable
 	{
 		const double StartSeconds = FPlatformTime::Seconds();
 		TArray<FGopherGISTile> Tiles;
 		FString Error;
-		const bool bOk = Lib->FetchTiles(TopLeftLat, TopLeftLon, BotRightLat, BotRightLon, Tiles, Error);
+		const bool bOk = Lib->FetchTiles(Bounds.X, Bounds.Y, Bounds.Z, Bounds.W, Tiles, Error);
 		const double Elapsed = FPlatformTime::Seconds() - StartSeconds;
 
 		FString Message;
 		FIntPoint PreviewSize = FIntPoint::ZeroValue;
 		TArray<uint8> PreviewPixels;
+		FBox2D UVs(ForceInit);
 		if (bOk)
 		{
 			FText PreviewError;
-			const bool bHasPreview = StitchTiles(Tiles, TopLeftLat, TopLeftLon, BotRightLat, BotRightLon,
-				PreviewSize, PreviewPixels, PreviewError);
-			int32 Downloaded = 0;
-			FString Lines;
-			for (const FGopherGISTile& Tile : Tiles)
-			{
-				// Average color proves real pixel data came back.
-				uint64 R = 0, G = 0, B = 0;
-				const int32 PixelCount = Tile.Pixels.Num() / 4;
-				for (int32 i = 0; i < PixelCount; i++)
-				{
-					R += Tile.Pixels[i * 4 + 0];
-					G += Tile.Pixels[i * 4 + 1];
-					B += Tile.Pixels[i * 4 + 2];
-				}
-				if (PixelCount > 0)
-				{
-					Downloaded++;
-					Lines += FString::Printf(TEXT("Tile %d, %d  zoom %d  %dx%d  avg color (%d, %d, %d)\n"),
-						Tile.X, Tile.Y, Tile.Zoom, Tile.Width, Tile.Height,
-						int32(R / PixelCount), int32(G / PixelCount), int32(B / PixelCount));
-				}
-				else
-				{
-					Lines += FString::Printf(TEXT("Tile %d, %d  zoom %d  (no image)\n"), Tile.X, Tile.Y, Tile.Zoom);
-				}
-			}
-			Message = FString::Printf(TEXT("Area: %.6f, %.6f  to  %.6f, %.6f\nFetched %d tile(s), %d with images, in %.1f s\n\n%s"),
-				TopLeftLat, TopLeftLon, BotRightLat, BotRightLon, Tiles.Num(), Downloaded, Elapsed, *Lines);
+			const bool bHasPreview = StitchTiles(Tiles, Bounds.X, Bounds.Y, Bounds.Z, Bounds.W,
+				PreviewSize, PreviewPixels, UVs, PreviewError);
+			Message = DescribeTiles(Tiles, Bounds, Elapsed);
 			if (!bHasPreview)
 			{
 				Message = PreviewError.ToString() + TEXT("\n") + Message;
@@ -431,14 +484,26 @@ FReply SGopherGISPanel::OnPreviewClicked()
 		{
 			Message = FString::Printf(TEXT("Error: %s"), *Error);
 		}
+		if (bAreaClamped)
+		{
+			Message = LOCTEXT("AreaClamped", "Width and height are limited to 2 miles each.").ToString()
+				+ TEXT("\n") + Message;
+		}
 
 		AsyncTask(ENamedThreads::GameThread,
-			[WeakPanel, Message = MoveTemp(Message), PreviewSize, PreviewPixels = MoveTemp(PreviewPixels)]() mutable
+			[WeakPanel, Message = MoveTemp(Message), PreviewSize, PreviewPixels = MoveTemp(PreviewPixels),
+				UVs, Bounds, ExportArea,
+				Context = MoveTemp(Context)]() mutable
 		{
+			// Resource creation queues render work that needs the game thread's inherited context.
+			const UE::FInheritedContextScope Scope = Context.RestoreInheritedContext();
 			if (TSharedPtr<SGopherGISPanel> Panel = WeakPanel.Pin())
 			{
 				Panel->bIsFetching = false;
-				if (!Panel->UpdatePreviewImage(PreviewSize, PreviewPixels))
+				Panel->PreviewBoundsDegrees = Bounds;
+				Panel->PreviewExportArea = ExportArea;
+				Panel->PreviewUVs = UVs;
+				if (!Panel->UpdatePreviewImage(PreviewSize, MoveTemp(PreviewPixels)))
 				{
 					Message = LOCTEXT("PreviewTextureFailed", "Could not create the preview texture.").ToString()
 						+ TEXT("\n") + Message;
@@ -453,29 +518,136 @@ FReply SGopherGISPanel::OnPreviewClicked()
 
 FReply SGopherGISPanel::OnGenerateClicked()
 {
-	if (bIsGenerating || bIsFetching){
+	if (bIsGenerating || bIsFetching)
+	{
 		return FReply::Handled();
 	}
 
-	if (!PreviewTexture.IsValid()){
+	if (!PreviewTexture.IsValid())
+	{
 		SetStatus(LOCTEXT("GenerateNeedsPreview", "Click Preview first, then Generate."));
 		return FReply::Handled();
 	}
 
-	FGopherGISTerrainRequest Request;
-	Request.WidthMiles = PreviewWidthMiles; //Copy in the east-west size that was saved in the preview so the plane matches the image.
-	Request.HeightMiles = PreviewHeightMiles; //Same thing, but for the north-south size
-	Request.Texture = PreviewTexture.Get(); //Give builder the satellite image texture.
+	UWorld* World = nullptr;
+	if (GEditor)
+	{
+		World = GEditor->GetEditorWorldContext().World();
+	}
+	if (!World)
+	{
+		SetStatus(LOCTEXT("NoWorldForTerrain", "Open a level before generating terrain."));
+		return FReply::Handled();
+	}
 
-	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr; //Get current open world, if no world, use nullptr.
-
-	const FScopedTransaction Transaction(LOCTEXT("GenerateTransaction", "Generate GopherGIS Terrain")); /* Starts an "undo group", 
-																										everything changed until this variable is out of scope will be undone with one Ctrl+Z */
-	const FGopherGISTerrainResult Result = FGopherGISTerrainBuilder::Build(World, Request); //ASk builder to create actors, returns a struct describing the outcome.
-
-	SetStatus(Result.Message);
+#if PLATFORM_WINDOWS
+	StartTerrainExport(*World);
+#else
+	SetStatus(LOCTEXT("TerrainWindowsOnly", "Automatic terrain generation is available on Windows."));
+#endif
 	return FReply::Handled();
 }
 
+// The exporter uses Windows PowerShell and Windows image APIs.
+#if PLATFORM_WINDOWS
+void SGopherGISPanel::StartTerrainExport(UWorld& World)
+{
+	const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("GopherGIS_Plugin"));
+	FString Script;
+	if (Plugin.IsValid())
+	{
+		Script = FPaths::ConvertRelativePathToFull(
+			Plugin->GetBaseDir() / TEXT("Resources/Export-TerrariumLandscape.ps1"));
+	}
+	const FString PowerShell = FPlatformMisc::GetEnvironmentVariable(TEXT("SystemRoot"))
+		/ TEXT("System32/WindowsPowerShell/v1.0/powershell.exe");
+	if (!FPaths::FileExists(Script) || !FPaths::FileExists(PowerShell))
+	{
+		SetStatus(LOCTEXT("MissingExporter", "Automatic terrain generation requires Windows PowerShell and the GopherGIS elevation exporter."));
+		return;
+	}
+
+	const FString OutputDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("GopherGIS"));
+	if (!IFileManager::Get().MakeDirectory(*OutputDir, true))
+	{
+		SetStatus(LOCTEXT("NoExportDirectory", "Could not create the GopherGIS heightmap folder."));
+		return;
+	}
+	const FString Heightmap = OutputDir / (FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".png"));
+	const FString Arguments = FString::Printf(TEXT("-NoProfile -NonInteractive -File \"%s\" ")
+		TEXT("-Latitude %.17g -Longitude %.17g -WidthMiles %.17g -HeightMiles %.17g -Output \"%s\""),
+		*Script, PreviewExportArea.X, PreviewExportArea.Y, PreviewExportArea.Z, PreviewExportArea.W, *Heightmap);
+	const TWeakPtr<SGopherGISPanel> WeakPanel = StaticCastSharedRef<SGopherGISPanel>(AsShared());
+	const TWeakObjectPtr<UWorld> WeakWorld(&World);
+
+	bIsGenerating = true;
+	SetStatus(LOCTEXT("FetchingElevation", "Downloading elevation and generating terrain…"));
+	// The worker waits on PowerShell. Landscape creation returns to the game thread with its render context.
+	UE::FInheritedContextBase Context;
+	Context.CaptureInheritedContext();
+	Async(EAsyncExecution::ThreadPool, [WeakPanel, WeakWorld, PowerShell, Arguments, Heightmap,
+		Context = MoveTemp(Context)]() mutable
+	{
+		int32 ExitCode = INDEX_NONE;
+		FString Error;
+		const bool bExported = FPlatformProcess::ExecProcess(*PowerShell, *Arguments, &ExitCode,
+			nullptr, &Error, nullptr, true) && ExitCode == 0;
+		AsyncTask(ENamedThreads::GameThread, [WeakPanel, WeakWorld, Heightmap, bExported,
+			Error = MoveTemp(Error), Context = MoveTemp(Context)]() mutable
+		{
+			const UE::FInheritedContextScope Scope = Context.RestoreInheritedContext();
+			if (const TSharedPtr<SGopherGISPanel> Panel = WeakPanel.Pin())
+			{
+				Panel->FinishTerrainExport(WeakWorld.Get(), Heightmap, bExported, Error);
+			}
+			// The panel can close while the export runs. Clean up even if it has closed.
+			IFileManager::Get().Delete(*Heightmap, false, false, true);
+			IFileManager::Get().Delete(*FPaths::ChangeExtension(Heightmap, TEXT("json")), false, false, true);
+		});
+	});
+}
+
+void SGopherGISPanel::FinishTerrainExport(UWorld* World, const FString& Heightmap, bool bExported, const FString& Error)
+{
+	bIsGenerating = false;
+	if (!bExported)
+	{
+		SetStatus(FText::Format(LOCTEXT("ExportFailed", "Could not generate the heightmap. {0}"),
+			FText::FromString(Error.TrimStartAndEnd().Left(500))));
+		return;
+	}
+	if (!World || !GEditor || GEditor->GetEditorWorldContext().World() != World)
+	{
+		SetStatus(LOCTEXT("WorldChanged", "The level changed during generation. Click Generate again."));
+		return;
+	}
+	ApplyHeightmap(*World, Heightmap);
+}
+
+void SGopherGISPanel::ApplyHeightmap(UWorld& World, const FString& Heightmap)
+{
+	FGopherGISTerrainRequest Request;
+	Request.HeightmapPath = Heightmap;
+	Request.BoundsDegrees = PreviewBoundsDegrees;
+	Request.ImageryUVs = PreviewUVs;
+	Request.ImagerySize = PreviewSize;
+	Request.ImageryRGBA = PreviewPixels;
+
+	// A single editor transaction groups generation into one Undo action.
+	FScopedTransaction Transaction(LOCTEXT("GenerateTransaction", "Generate GopherGIS Terrain"));
+	const FGopherGISTerrainResult Result = FGopherGISTerrainBuilder::Build(&World, Request);
+	if (!Result.bSuccess)
+	{
+		Transaction.Cancel();
+	}
+	else if (!Result.SpawnedActors.IsEmpty())
+	{
+		GEditor->SelectNone(false, true, false);
+		GEditor->SelectActor(Result.SpawnedActors[0], true, true);
+		GEditor->MoveViewportCamerasToActor(Result.SpawnedActors, GCurrentLevelEditingViewportClient != nullptr);
+	}
+	SetStatus(Result.Message);
+}
+#endif
 
 #undef LOCTEXT_NAMESPACE

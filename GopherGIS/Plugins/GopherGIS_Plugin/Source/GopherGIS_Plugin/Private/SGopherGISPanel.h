@@ -11,6 +11,7 @@ class SEditableTextBox;
 class SImage;
 class STextBlock;
 class FGopherGISLibrary;
+class UWorld;
 
 class SGopherGISPanel : public SCompoundWidget
 {
@@ -25,25 +26,21 @@ public:
 	/** Builds the panel's layout */
 	void Construct(const FArguments& InArgs);
 private:
-<<<<<<< Updated upstream
 	/** Turns the coordinate, width and height into a box and asks GopherGIS for it on a background thread. */
 	FReply OnPreviewClicked();
-=======
-	/** Size of the area the current preview shows in miles */
-	double PreviewWidthMiles = 0.0;
-	double PreviewHeightMiles = 0.0;
-	
-	/** Checks the inputs and fetches tiles in the background. */
-	FReply OnPreviewClicked();
 
-	/**Creates a new gameobject with a texture that displays the preview image. */
+	/** Exports elevation for the preview and applies it to the terrain actor. */
 	FReply OnGenerateClicked();
 
+#if PLATFORM_WINDOWS
+	void StartTerrainExport(UWorld& World);
+	void FinishTerrainExport(UWorld* World, const FString& Heightmap, bool bExported, const FString& Error);
+	void ApplyHeightmap(UWorld& World, const FString& Heightmap);
+#endif
 
 	/** Shows a progress message, error, or tile summary below the preview. */
->>>>>>> Stashed changes
 	void SetStatus(const FText& Text);
-	bool UpdatePreviewImage(FIntPoint Size, const TArray<uint8>& Pixels);
+	bool UpdatePreviewImage(FIntPoint Size, TArray<uint8> Pixels);
 
 	/** Parses "latitude, longitude". */
 	static bool ParseLatLon(const FString& Text, double& OutLat, double& OutLon);
@@ -57,6 +54,11 @@ private:
 	TStrongObjectPtr<UTexture2D> PreviewTexture;
 	FSlateBrush PreviewBrush;
 	TSharedPtr<SImage> PreviewImage;
+	FVector4d PreviewBoundsDegrees = FVector4d(0, 0, 0, 0);
+	FVector4d PreviewExportArea = FVector4d(0, 0, 0, 0); // Center lat/lon, then width/height in miles
+	FBox2D PreviewUVs = FBox2D(ForceInit);
+	FIntPoint PreviewSize = FIntPoint::ZeroValue;
+	TArray<uint8> PreviewPixels;
 
 	TSharedPtr<FGopherGISLibrary> Library;
 	bool bIsFetching = false;

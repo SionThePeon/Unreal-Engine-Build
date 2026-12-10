@@ -4,13 +4,15 @@
 
 class UWorld;
 class AActor;
-class UTexture2D;
 
-struct FGopherGISTerrainRequest{
-    double WidthMiles = 0.0;
-    double HeightMiles = 0.0;
+struct FGopherGISTerrainRequest
+{
+    FString HeightmapPath;
+    FVector4d BoundsDegrees = FVector4d(0, 0, 0, 0); // North, west, south, east
+    FBox2D ImageryUVs = FBox2D(FVector2D::ZeroVector, FVector2D(1, 1));
+    FIntPoint ImagerySize = FIntPoint::ZeroValue;
+    TConstArrayView<uint8> ImageryRGBA; // Read the preview pixels without copying them into the request.
     FVector Origin = FVector::ZeroVector;
-    UTexture2D* Texture = nullptr; //Satellite image to put on the plane.
 };
 
 struct FGopherGISTerrainResult
@@ -19,15 +21,9 @@ struct FGopherGISTerrainResult
     FText Message;
     TArray<AActor*> SpawnedActors;
 };
-
-
 class FGopherGISTerrainBuilder
 {
-    public:
-        //** Spawns everything for the request. Must be called on the game thread. */
-        static FGopherGISTerrainResult Build(UWorld* World, const FGopherGISTerrainRequest& Request);
-
-    private:
-        static AActor * SpawnTerrainPlane(UWorld* World, const FGopherGISTerrainRequest& Request); //Creates one flat terrain plane, returns a pointer to it.
-        static class UMaterialInterface* MakeTextureMaterial(UTexture2D* Texture);
+public:
+    /** Creates or updates a textured Landscape on the game thread. */
+    static FGopherGISTerrainResult Build(UWorld* World, const FGopherGISTerrainRequest& Request);
 };
