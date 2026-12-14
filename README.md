@@ -1,6 +1,32 @@
 # Unreal-Engine-Build
 Unreal Editor project for the GopherGIS plugin.
 
+## Setup
+
+The plugin gets its data through the GopherGIS bridge, which is built in the UnrealIntegration repo
+(`external/unreal`). Clone that repo **next to this one** and build it first:
+
+```
+D:\Projects\UnrealIntegration          (or UnrealIntegration-main)
+D:\Projects\Unreal-Engine-Build
+```
+
+1. Build UnrealIntegration as its README describes. On Windows, install the libraries with
+   `C:\vcpkg\vcpkg install curl:x64-windows pkgconf:x64-windows glfw3:x64-windows`, then from that repo's root:
+   ```powershell
+   mkdir build; cd build
+   cmake .. "-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake" "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DPKG_CONFIG_EXECUTABLE=C:/vcpkg/installed/x64-windows/tools/pkgconf/pkgconf.exe"
+   cmake --build . --config Release --target fetch_test
+   ```
+   This puts the bridge and the plugins it loads in `UnrealIntegration/build/unreal`.
+2. Build and open this project (`GopherGIS/GopherGIS.uproject`). When it compiles, the plugin finds
+   UnrealIntegration next to this repo, takes the bridge header from it, and loads the bridge from its
+   `build/unreal` folder.
+
+If UnrealIntegration is somewhere else, set the `GOPHERGIS_DIR` environment variable to its folder
+before building. To load a bridge from a different build folder at runtime, set `GOPHERGIS_BUILD_DIR`
+to a folder containing `bin/gophergis_bridge.dll` and `plugins/`.
+
 ## Generate textured terrain in GopherGIS
 
 Enter the center as latitude and longitude, then enter width and height in miles. **Preview** caps each side at 2.0 miles. Once the satellite imagery appears, click **Generate**. On Windows, the plugin tries USGS 3DEP first and falls back to AWS Terrain Tiles when 3DEP data is unavailable. Try center `44.972490, -93.235428`, width `1.43`, and height `0.88`.

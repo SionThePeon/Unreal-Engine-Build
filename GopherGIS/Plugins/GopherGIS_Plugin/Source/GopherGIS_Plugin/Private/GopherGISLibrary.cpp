@@ -33,10 +33,10 @@ FString FGopherGISLibrary::GetBuildDir()
 		return FPaths::ConvertRelativePathToFull(FromEnvironment);
 	}
 
-	// Unreal-Engine-Build/GopherGIS/  ->  Unreal-Engine-Build/Plugins/gophergis_bridge/build (the shared submodule)
-	FString BuildDir = FPaths::ConvertRelativePathToFull(
-		FPaths::Combine(FPaths::ProjectDir(), TEXT(".."), TEXT("Plugins"), TEXT("gophergis_bridge"), TEXT("build")));
-	FPaths::CollapseRelativeDirectories(BuildDir);
+	// GOPHERGIS_SOURCE_DIR is the UnrealIntegration checkout that GopherGIS_Plugin.Build.cs found.
+	// Its build puts the bridge and the plugins it loads in build/unreal.
+	FString BuildDir = FPaths::Combine(FString(UTF8_TO_TCHAR(GOPHERGIS_SOURCE_DIR)), TEXT("build"), TEXT("unreal"));
+	FPaths::NormalizeDirectoryName(BuildDir);
 	return BuildDir;
 }
 
@@ -80,7 +80,7 @@ bool FGopherGISLibrary::LoadLocked(FString& OutError)
 	if (!FPaths::FileExists(DllPath))
 	{
 		OutError = FString::Printf(
-			TEXT("Couldn't find %s.\nBuild GopherGIS, then the bridge in Unreal-Engine-Build/Plugins/gophergis_bridge (see its README), or set GOPHERGIS_BUILD_DIR to the bridge's build folder."),
+			TEXT("Couldn't find %s.\nBuild the UnrealIntegration repo (see its README; the bridge is in external/unreal), or set GOPHERGIS_BUILD_DIR to a folder with bin/ and plugins/ from that build."),
 			*DllPath);
 		UE_LOG(LogGopherGIS, Error, TEXT("%s"), *OutError);
 		return false;

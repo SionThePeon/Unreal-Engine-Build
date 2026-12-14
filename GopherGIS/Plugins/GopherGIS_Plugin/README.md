@@ -4,7 +4,7 @@
 
 ## Satellite imagery
 
-[GopherGISLibrary.cpp](Source/GopherGIS_Plugin/Private/GopherGISLibrary.cpp) calls the GopherGIS bridge to fetch tiles.
+[GopherGISLibrary.cpp](Source/GopherGIS_Plugin/Private/GopherGISLibrary.cpp) calls the GopherGIS bridge to fetch tiles. The bridge is built in the UnrealIntegration repo (`external/unreal`); see the [setup steps](../../../README.md#setup).
 
 1. `ggis_create_scene_corners` requests imagery for the northwest and southeast corners of the selection.
 2. `ggis_tile_count` gives the number of tiles. `ggis_tile_info` gives each tile's position, zoom, and size. `ggis_tile_copy_pixels` copies its RGBA pixels into Unreal.

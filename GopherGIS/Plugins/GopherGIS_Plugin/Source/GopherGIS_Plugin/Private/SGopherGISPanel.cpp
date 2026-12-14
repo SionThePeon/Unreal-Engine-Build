@@ -252,7 +252,7 @@ void SGopherGISPanel::Construct(const FArguments& InArgs)
 							return LOCTEXT("PreviewButton", "Preview");
 						})
 						.IsEnabled_Lambda([this]() { return !bIsFetching && !bIsGenerating; }) //Blocks if currently generating.
-						// Fetches the area's GopherGIS data through the shared gophergis_bridge library.
+						// Fetches the area's GopherGIS data through the GopherGIS bridge library.
 						.OnClicked(this, &SGopherGISPanel::OnPreviewClicked)
 					]
 					+ SVerticalBox::Slot()
