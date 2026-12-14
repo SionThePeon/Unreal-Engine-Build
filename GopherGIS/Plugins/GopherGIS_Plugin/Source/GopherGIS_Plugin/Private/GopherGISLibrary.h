@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "HAL/CriticalSection.h"
 
-// The bridge's C functions, from the shared submodule (Unreal-Engine-Build/Plugins/gophergis_bridge).
+// The bridge's C functions, from the UnrealIntegration repo (external/unreal/gophergis_bridge.h).
 #include "gophergis_bridge.h"
 
 /** One map tile returned by GopherGIS. Pixels are RGBA, 8 bits per channel. */
@@ -18,12 +18,12 @@ struct FGopherGISTile
 };
 
 /**
- * Loads the GopherGIS bridge (gophergis_bridge.dll, built from the shared
- * submodule's main.cpp) at runtime and calls its C functions.
+ * Loads the GopherGIS bridge (gophergis_bridge.dll, built from the UnrealIntegration
+ * repo's external/unreal/main.cpp) at runtime and calls its C functions.
  *
- * By default it uses the submodule's build folder:
- *   Unreal-Engine-Build/Plugins/gophergis_bridge/build/bin/gophergis_bridge.dll
- *   Unreal-Engine-Build/Plugins/gophergis_bridge/build/plugins/bin/ggis_arcgis.dll
+ * By default it uses that repo's build folder:
+ *   UnrealIntegration/build/unreal/bin/gophergis_bridge.dll
+ *   UnrealIntegration/build/unreal/plugins/bin/ggis_arcgis.dll
  * Set the GOPHERGIS_BUILD_DIR environment variable to use another build folder.
  *
  * Thread-safe. FetchTiles downloads data, so call it off the game thread.
