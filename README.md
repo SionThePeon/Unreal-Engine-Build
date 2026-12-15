@@ -35,6 +35,12 @@ USGS 3DEP can produce more detailed terrain in U.S. areas with high-resolution c
 
 Generate creates a native Unreal Landscape called `GopherGIS_Terrain` and applies the satellite imagery. If the level has a previously generated GopherGIS plane, Generate replaces it with a Landscape centered at the same horizontal location. After generation, the editor selects the Landscape and frames it in the viewport. Running Generate again updates the Landscape's base elevation layer. Use a separate edit layer for sculpting you want to keep through regeneration. Open **Landscape → Sculpt** to edit it. Save the level and generated material and texture under **Content → GopherGIS** to keep it.
 
+## Buildings
+
+Check **Include buildings (OpenStreetMap)** before clicking **Preview**. GopherGIS's OpenStreetMap plugin downloads the buildings in the area, and the preview outlines their footprints in yellow. The status text shows how many triangles came back and the tallest building. OpenStreetMap refuses very large or dense areas, so keep the area under about a square mile, for example center `44.972490, -93.235428`, width `0.5`, height `0.5`.
+
+The buildings arrive in Unreal as one triangle mesh (`FGopherGISBuildingMesh`: latitude, longitude and height in meters per vertex). **Generate** passes them, with the new Landscape, to `FGopherGISBuildingBuilder::Build` in [GopherGISBuildingBuilder.cpp](GopherGIS/Plugins/GopherGIS_Plugin/Source/GopherGIS_Plugin/Private/GopherGISBuildingBuilder.cpp). That is where the building meshes get made. `ToWorld` places each vertex next to the terrain.
+
 ## Terrain examples
 
 These are 505 × 505 heightmaps exported from AWS Terrain Tiles. Lighter pixels represent higher ground within each selection.

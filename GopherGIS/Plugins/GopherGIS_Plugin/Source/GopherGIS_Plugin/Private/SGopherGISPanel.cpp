@@ -1,9 +1,11 @@
 #include "SGopherGISPanel.h"
 
 #include "GopherGISLibrary.h"
+#include "GopherGISBuildingBuilder.h"
 #include "GopherGISTerrainBuilder.h"
 
 #include "Editor.h"
+#include "GameFramework/Actor.h"
 #include "ScopedTransaction.h"
 #include "Async/Async.h"
 #include "Async/InheritedContext.h"
@@ -15,6 +17,7 @@
 #include "Styling/CoreStyle.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -69,7 +72,7 @@ namespace
 
 	bool StitchTiles(const TArray<FGopherGISTile>& Tiles, double North, double West, double South, double East,
 		FIntPoint& OutSize,
-		TArray<uint8>& OutPixels, FBox2D& OutUVs, FText& OutError)
+		TArray<uint8>& OutPixels, FBox2D& OutUVs, FVector2D& OutCropOrigin, FVector2D& OutWorldSize, FText& OutError)
 	{
 		const FGopherGISTile* ImageTile = Tiles.FindByPredicate([](const FGopherGISTile& Tile)
 		{
@@ -134,6 +137,8 @@ namespace
 		const FVector2D CropOrigin(Left, Top);
 		const FVector2D CropSize(Width, Height);
 		OutUVs = FBox2D((TopLeft - CropOrigin) / CropSize, (BottomRight - CropOrigin) / CropSize);
+		OutCropOrigin = CropOrigin;
+		OutWorldSize = WorldSize;
 		const int32 ImageRowBytes = OutSize.X * BytesPerPixel;
 		OutPixels.SetNumZeroed(ImageRowBytes * OutSize.Y);
 		for (const FGopherGISTile& Tile : Tiles)
@@ -163,6 +168,73 @@ namespace
 			}
 		}
 		return true;
+	}
+
+	// Draws a 2-pixel-wide line into an RGBA image, clipped to its edges.
+	void DrawLine(TArray<uint8>& Pixels, const FIntPoint& Size, const FVector2D& From, const FVector2D& To, const FColor& Color)
+	{
+		const FVector2D Delta = To - From;
+		const int32 Steps = FMath::Clamp(FMath::CeilToInt32(FMath::Max(FMath::Abs(Delta.X), FMath::Abs(Delta.Y))), 1, 8192);
+		for (int32 Step = 0; Step <= Steps; ++Step)
+		{
+			const FVector2D Point = From + Delta * (double(Step) / Steps);
+			const int32 X0 = FMath::FloorToInt32(Point.X);
+			const int32 Y0 = FMath::FloorToInt32(Point.Y);
+			for (int32 Y = Y0; Y <= Y0 + 1; ++Y)
+			{
+				for (int32 X = X0; X <= X0 + 1; ++X)
+				{
+					if (X < 0 || Y < 0 || X >= Size.X || Y >= Size.Y)
+					{
+						continue;
+					}
+					uint8* Pixel = Pixels.GetData() + (int64(Y) * Size.X + X) * 4;
+					Pixel[0] = Color.R;
+					Pixel[1] = Color.G;
+					Pixel[2] = Color.B;
+					Pixel[3] = 255;
+				}
+			}
+		}
+	}
+
+	// Outlines every building on the stitched preview. The OpenStreetMap mesh builds each wall
+	// from two triangles; the one with two vertices at ground level gives the footprint edge.
+	int32 DrawBuildingFootprints(const FGopherGISBuildingMesh& Buildings, const FVector2D& WorldSize,
+		const FVector2D& CropOrigin, const FIntPoint& Size, TArray<uint8>& Pixels)
+	{
+		const FColor Outline(255, 210, 0);
+		int32 Edges = 0;
+		for (int32 Index = 0; Index + 2 < Buildings.Indices.Num(); Index += 3)
+		{
+			FVector2D Ground[3];
+			int32 GroundCount = 0;
+			for (int32 Corner = 0; Corner < 3; ++Corner)
+			{
+				const FVector3f& Vertex = Buildings.LatLonHeight[Buildings.Indices[Index + Corner]];
+				if (FMath::Abs(Vertex.Z) <= KINDA_SMALL_NUMBER)
+				{
+					Ground[GroundCount++] = ProjectToWorldPixels(Vertex.X, Vertex.Y, WorldSize) - CropOrigin;
+				}
+			}
+			if (GroundCount == 2)
+			{
+				DrawLine(Pixels, Size, Ground[0], Ground[1], Outline);
+				++Edges;
+			}
+		}
+		return Edges;
+	}
+
+	FString DescribeBuildings(const FGopherGISBuildingMesh& Buildings)
+	{
+		if (Buildings.IsEmpty())
+		{
+			return LOCTEXT("NoBuildings",
+				"Buildings: none returned. OpenStreetMap refuses very large or dense areas, so try a smaller area.").ToString();
+		}
+		return FString::Printf(TEXT("Buildings: %d triangles, %d vertices, tallest %.1f m (OpenStreetMap, outlined in yellow)"),
+			Buildings.NumTriangles(), Buildings.LatLonHeight.Num(), Buildings.MaxHeightMeters);
 	}
 }
 
@@ -234,6 +306,21 @@ void SGopherGISPanel::Construct(const FArguments& InArgs)
 					[
 						MakeField(LOCTEXT("HeightLabel", "Height (miles)"),
 							LOCTEXT("HeightHint", "Maximum 2 miles"), HeightTextBox)
+					]
+					+ SVerticalBox::Slot()
+					.AutoHeight()
+					.Padding(0.0f, 16.0f, 0.0f, 0.0f)
+					[
+						// Preview also fetches OpenStreetMap buildings and outlines them on the image.
+						SNew(SCheckBox)
+						.IsChecked_Lambda([this]() { return bIncludeBuildings ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+						.OnCheckStateChanged_Lambda([this](ECheckBoxState State) { bIncludeBuildings = State == ECheckBoxState::Checked; })
+						.IsEnabled_Lambda([this]() { return !bIsFetching && !bIsGenerating; })
+						.ToolTipText(LOCTEXT("BuildingsTooltip",
+							"Also fetch building footprints and heights from OpenStreetMap through GopherGIS. Works best for areas under about 1 square mile."))
+						[
+							SNew(STextBlock).Text(LOCTEXT("BuildingsLabel", "Include buildings (OpenStreetMap)"))
+						]
 					]
 					+ SVerticalBox::Slot()
 					.FillHeight(1.0f)
@@ -319,7 +406,8 @@ void SGopherGISPanel::Construct(const FArguments& InArgs)
 							.Text(LOCTEXT("StatusHint",
 								"Enter the center coordinate (latitude, longitude) and the width and height in miles, then click Preview.\n"
 								"Each side is capped at 2 miles to retain elevation detail. Latitude must be within -85 to 85 degrees and longitude within -180 to 180 degrees.\n"
-								"Generate tries USGS 3DEP for elevation and uses AWS Terrain Tiles when 3DEP data is unavailable."))
+								"Generate tries USGS 3DEP for elevation and uses AWS Terrain Tiles when 3DEP data is unavailable.\n"
+								"Check Include buildings to also fetch OpenStreetMap buildings; Preview outlines them in yellow."))
 							.AutoWrapText(true)
 							.Font(FCoreStyle::GetDefaultFontStyle("Mono", 9))
 						]
@@ -358,13 +446,16 @@ void SGopherGISPanel::SetStatus(const FText& Text)
 	}
 }
 
-bool SGopherGISPanel::UpdatePreviewImage(FIntPoint Size, TArray<uint8> Pixels)
+bool SGopherGISPanel::UpdatePreviewImage(FIntPoint Size, TArray<uint8> Pixels, TArray<uint8> DisplayPixels)
 {
+	// The panel shows DisplayPixels (the imagery with overlays) when given. Pixels stays clean:
+	// Generate uses it as the terrain texture.
+	const TArray<uint8>& Shown = DisplayPixels.Num() == Pixels.Num() && !DisplayPixels.IsEmpty() ? DisplayPixels : Pixels;
 	UTexture2D* Texture = nullptr;
-	if (!Pixels.IsEmpty())
+	if (!Shown.IsEmpty())
 	{
 		Texture = UTexture2D::CreateTransient(Size.X, Size.Y, PF_R8G8B8A8, NAME_None,
-			TConstArrayView64<uint8>(Pixels.GetData(), Pixels.Num()));
+			TConstArrayView64<uint8>(Shown.GetData(), Shown.Num()));
 	}
 
 	PreviewBrush.SetResourceObject(Texture);
@@ -447,37 +538,60 @@ FReply SGopherGISPanel::OnPreviewClicked()
 	bIsFetching = true;
 
 	UpdatePreviewImage(FIntPoint::ZeroValue, {});
-	SetStatus(LOCTEXT("Fetching", "Fetching GopherGIS data..."));
+	PreviewBuildings = FGopherGISBuildingMesh();
+	SetStatus(bIncludeBuildings
+		? LOCTEXT("FetchingWithBuildings", "Fetching GopherGIS imagery and buildings...")
+		: LOCTEXT("Fetching", "Fetching GopherGIS data..."));
 
 	// Downloading blocks, so run it on a background thread and report back on the game thread.
 	TWeakPtr<SGopherGISPanel> WeakPanel = StaticCastSharedRef<SGopherGISPanel>(AsShared());
 	TSharedPtr<FGopherGISLibrary> Lib = Library;
 	const FVector4d ExportArea(CenterLat, CenterLon, WidthMiles, HeightMiles);
 	const FVector4d Bounds(TopLeftLat, TopLeftLon, BotRightLat, BotRightLon);
+	FGopherGISFetchRequest Request;
+	Request.TopLeftLat = TopLeftLat;
+	Request.TopLeftLon = TopLeftLon;
+	Request.BotRightLat = BotRightLat;
+	Request.BotRightLon = BotRightLon;
+	Request.bImagery = true;
+	Request.bBuildings = bIncludeBuildings;
 	UE::FInheritedContextBase Context;
 	Context.CaptureInheritedContext();
-	Async(EAsyncExecution::Thread, [WeakPanel, Lib, Bounds,
+	Async(EAsyncExecution::Thread, [WeakPanel, Lib, Bounds, Request,
 		ExportArea, bAreaClamped = bWidthClamped || bHeightClamped, Context = MoveTemp(Context)]() mutable
 	{
 		const double StartSeconds = FPlatformTime::Seconds();
-		TArray<FGopherGISTile> Tiles;
+		FGopherGISFetchResult Fetched;
 		FString Error;
-		const bool bOk = Lib->FetchTiles(Bounds.X, Bounds.Y, Bounds.Z, Bounds.W, Tiles, Error);
+		const bool bOk = Lib->Fetch(Request, Fetched, Error);
 		const double Elapsed = FPlatformTime::Seconds() - StartSeconds;
 
 		FString Message;
 		FIntPoint PreviewSize = FIntPoint::ZeroValue;
 		TArray<uint8> PreviewPixels;
+		TArray<uint8> DisplayPixels;
 		FBox2D UVs(ForceInit);
 		if (bOk)
 		{
 			FText PreviewError;
-			const bool bHasPreview = StitchTiles(Tiles, Bounds.X, Bounds.Y, Bounds.Z, Bounds.W,
-				PreviewSize, PreviewPixels, UVs, PreviewError);
-			Message = DescribeTiles(Tiles, Bounds, Elapsed);
+			FVector2D CropOrigin = FVector2D::ZeroVector;
+			FVector2D WorldSize = FVector2D::ZeroVector;
+			const bool bHasPreview = StitchTiles(Fetched.Tiles, Bounds.X, Bounds.Y, Bounds.Z, Bounds.W,
+				PreviewSize, PreviewPixels, UVs, CropOrigin, WorldSize, PreviewError);
+			Message = DescribeTiles(Fetched.Tiles, Bounds, Elapsed);
 			if (!bHasPreview)
 			{
 				Message = PreviewError.ToString() + TEXT("\n") + Message;
+			}
+			if (Request.bBuildings)
+			{
+				// Outline the buildings on a copy, so Generate still drapes the clean imagery.
+				if (bHasPreview && !Fetched.Buildings.IsEmpty())
+				{
+					DisplayPixels = PreviewPixels;
+					DrawBuildingFootprints(Fetched.Buildings, WorldSize, CropOrigin, PreviewSize, DisplayPixels);
+				}
+				Message = DescribeBuildings(Fetched.Buildings) + TEXT("\n") + Message;
 			}
 		}
 		else
@@ -492,6 +606,7 @@ FReply SGopherGISPanel::OnPreviewClicked()
 
 		AsyncTask(ENamedThreads::GameThread,
 			[WeakPanel, Message = MoveTemp(Message), PreviewSize, PreviewPixels = MoveTemp(PreviewPixels),
+				DisplayPixels = MoveTemp(DisplayPixels), Buildings = MoveTemp(Fetched.Buildings),
 				UVs, Bounds, ExportArea,
 				Context = MoveTemp(Context)]() mutable
 		{
@@ -503,7 +618,8 @@ FReply SGopherGISPanel::OnPreviewClicked()
 				Panel->PreviewBoundsDegrees = Bounds;
 				Panel->PreviewExportArea = ExportArea;
 				Panel->PreviewUVs = UVs;
-				if (!Panel->UpdatePreviewImage(PreviewSize, MoveTemp(PreviewPixels)))
+				Panel->PreviewBuildings = MoveTemp(Buildings);
+				if (!Panel->UpdatePreviewImage(PreviewSize, MoveTemp(PreviewPixels), MoveTemp(DisplayPixels)))
 				{
 					Message = LOCTEXT("PreviewTextureFailed", "Could not create the preview texture.").ToString()
 						+ TEXT("\n") + Message;
@@ -646,7 +762,24 @@ void SGopherGISPanel::ApplyHeightmap(UWorld& World, const FString& Heightmap)
 		GEditor->SelectActor(Result.SpawnedActors[0], true, true);
 		GEditor->MoveViewportCamerasToActor(Result.SpawnedActors, GCurrentLevelEditingViewportClient != nullptr);
 	}
-	SetStatus(Result.Message);
+
+	// Hand the previewed buildings to the building builder, placed relative to the new Landscape.
+	FText Message = Result.Message;
+	if (Result.bSuccess && !PreviewBuildings.IsEmpty() && !Result.SpawnedActors.IsEmpty() && Result.SpawnedActors[0])
+	{
+		AActor* Terrain = Result.SpawnedActors[0];
+		FGopherGISBuildingRequest BuildingRequest;
+		BuildingRequest.Buildings = &PreviewBuildings;
+		BuildingRequest.BoundsDegrees = PreviewBoundsDegrees;
+		BuildingRequest.WidthMiles = PreviewExportArea.Z;
+		BuildingRequest.HeightMiles = PreviewExportArea.W;
+		BuildingRequest.Terrain = Terrain;
+		BuildingRequest.TerrainCenter = Terrain->GetComponentsBoundingBox(true).GetCenter();
+		BuildingRequest.TerrainRotation = Terrain->GetActorRotation();
+		const FGopherGISBuildingResult BuildingResult = FGopherGISBuildingBuilder::Build(&World, BuildingRequest);
+		Message = FText::Format(LOCTEXT("TerrainAndBuildings", "{0}\n{1}"), Result.Message, BuildingResult.Message);
+	}
+	SetStatus(Message);
 }
 #endif
 

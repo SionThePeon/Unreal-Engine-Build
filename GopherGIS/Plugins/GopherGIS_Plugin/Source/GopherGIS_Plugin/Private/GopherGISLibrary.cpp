@@ -18,6 +18,12 @@ namespace
 #endif
 	// The bridge's build puts the library in bin/ on every platform.
 	const TCHAR* GGISLibrarySubdir = TEXT("bin");
+
+	// Layer names, as the GopherGIS plugins register them.
+	const char* ImageryLayer = "ArcGIS Satellite";
+	const char* BuildingsLayer = "Open Street Map - Buildings";
+	const char* RoutesLayer = "Open Street Map - Routes";
+	const char* BuildingsMeshName = "Buildings";
 }
 
 FGopherGISLibrary::~FGopherGISLibrary()
@@ -62,6 +68,17 @@ bool FGopherGISLibrary::BindFunction(T& OutFunction, const TCHAR* Name, FString&
 		return false;
 	}
 	return true;
+}
+
+template <typename T>
+void FGopherGISLibrary::BindOptionalFunction(T& OutFunction, const TCHAR* Name)
+{
+	OutFunction = reinterpret_cast<T>(FPlatformProcess::GetDllExport(DllHandle, Name));
+	if (!OutFunction)
+	{
+		UE_LOG(LogGopherGIS, Warning, TEXT("%s doesn't export %s. Buildings need a newer bridge: rebuild UnrealIntegration."),
+			GGISLibraryFileName, Name);
+	}
 }
 
 bool FGopherGISLibrary::LoadLocked(FString& OutError)
@@ -109,7 +126,17 @@ bool FGopherGISLibrary::LoadLocked(FString& OutError)
 
 	if (bOk)
 	{
-		// ggis_create loads the GopherGIS plugins (ggis_arcgis.dll) from <PluginDir>/bin.
+		BindOptionalFunction(SetLayerEnabledFn, TEXT("ggis_set_layer_enabled"));
+		BindOptionalFunction(MeshCountFn, TEXT("ggis_mesh_count"));
+		BindOptionalFunction(MeshNameFn, TEXT("ggis_mesh_name"));
+		BindOptionalFunction(MeshInfoFn, TEXT("ggis_mesh_info"));
+		BindOptionalFunction(MeshCopyVerticesFn, TEXT("ggis_mesh_copy_vertices"));
+		BindOptionalFunction(MeshCopyIndicesFn, TEXT("ggis_mesh_copy_indices"));
+	}
+
+	if (bOk)
+	{
+		// ggis_create loads the GopherGIS plugins (ggis_arcgis.dll, ggis_osm.dll) from <PluginDir>/bin.
 		auto AnsiPluginDir = StringCast<ANSICHAR>(*PluginDir);
 		Context = CreateFn(AnsiPluginDir.Get());
 		if (!Context)
@@ -154,23 +181,114 @@ void FGopherGISLibrary::UnloadLocked()
 	TileCountFn = nullptr;
 	TileInfoFn = nullptr;
 	TileCopyPixelsFn = nullptr;
+	SetLayerEnabledFn = nullptr;
+	MeshCountFn = nullptr;
+	MeshNameFn = nullptr;
+	MeshInfoFn = nullptr;
+	MeshCopyVerticesFn = nullptr;
+	MeshCopyIndicesFn = nullptr;
 }
 
-bool FGopherGISLibrary::FetchTiles(double TopLeftLat, double TopLeftLon, double BotRightLat, double BotRightLon,
-	TArray<FGopherGISTile>& OutTiles, FString& OutError)
+bool FGopherGISLibrary::SetLayerEnabledLocked(const char* Name, bool bEnabled, FString& OutError)
+{
+	if (!SetLayerEnabledFn)
+	{
+		OutError = TEXT("This GopherGIS bridge can't turn layers on or off, so it can't fetch buildings. Rebuild the UnrealIntegration repo.");
+		return false;
+	}
+	if (SetLayerEnabledFn(Context, Name, bEnabled ? 1 : 0) <= 0)
+	{
+		OutError = FString::Printf(
+			TEXT("GopherGIS has no \"%s\" layer. Rebuild UnrealIntegration so build/unreal/plugins has the plugin for it."),
+			UTF8_TO_TCHAR(Name));
+		return false;
+	}
+	return true;
+}
+
+void FGopherGISLibrary::CopyBuildingsLocked(void* Scene, FGopherGISBuildingMesh& OutBuildings)
+{
+	OutBuildings = FGopherGISBuildingMesh();
+	if (!MeshCountFn || !MeshNameFn || !MeshInfoFn || !MeshCopyVerticesFn || !MeshCopyIndicesFn)
+	{
+		return;
+	}
+
+	const int32 MeshCount = MeshCountFn(Scene);
+	for (int32 MeshIndex = 0; MeshIndex < MeshCount; MeshIndex++)
+	{
+		char Name[128] = {};
+		int32 VertexCount = 0;
+		int32 IndexCount = 0;
+		if (MeshNameFn(Scene, MeshIndex, Name, UE_ARRAY_COUNT(Name)) < 0
+			|| FCStringAnsi::Strcmp(Name, BuildingsMeshName) != 0
+			|| MeshInfoFn(Scene, MeshIndex, &VertexCount, &IndexCount) != 0
+			|| VertexCount <= 0 || IndexCount <= 0)
+		{
+			continue;
+		}
+
+		TArray<float> Vertices;
+		Vertices.SetNumUninitialized(VertexCount * 3);
+		TArray<int32> Indices;
+		Indices.SetNumUninitialized(IndexCount);
+		if (MeshCopyVerticesFn(Scene, MeshIndex, Vertices.GetData(), Vertices.Num()) < 0
+			|| MeshCopyIndicesFn(Scene, MeshIndex, Indices.GetData(), Indices.Num()) < 0)
+		{
+			continue;
+		}
+
+		// Append, offsetting the indices, in case a layer ever adds more than one building mesh.
+		const int32 FirstVertex = OutBuildings.LatLonHeight.Num();
+		OutBuildings.LatLonHeight.Reserve(FirstVertex + VertexCount);
+		for (int32 Vertex = 0; Vertex < VertexCount; Vertex++)
+		{
+			const FVector3f Point(Vertices[Vertex * 3], Vertices[Vertex * 3 + 1], Vertices[Vertex * 3 + 2]);
+			OutBuildings.LatLonHeight.Add(Point);
+			OutBuildings.MaxHeightMeters = FMath::Max(OutBuildings.MaxHeightMeters, Point.Z);
+		}
+		OutBuildings.Indices.Reserve(OutBuildings.Indices.Num() + IndexCount);
+		for (const int32 Index : Indices)
+		{
+			if (Index >= 0 && Index < VertexCount)
+			{
+				OutBuildings.Indices.Add(FirstVertex + Index);
+			}
+		}
+		// Drop a partial triangle if any index was out of range.
+		OutBuildings.Indices.SetNum(OutBuildings.Indices.Num() / 3 * 3);
+	}
+}
+
+bool FGopherGISLibrary::Fetch(const FGopherGISFetchRequest& Request, FGopherGISFetchResult& OutResult, FString& OutError)
 {
 	FScopeLock Lock(&Mutex);
-	OutTiles.Reset();
+	OutResult = FGopherGISFetchResult();
 
 	if (!LoadLocked(OutError))
 	{
 		return false;
 	}
 
-	// GopherGIS builds the scene here and the ArcGIS plugin downloads its tiles.
+	// Choose the layers for this scene. The OpenStreetMap plugin turns its layers on by
+	// default, so switch them off unless buildings were asked for. Routes aren't used.
+	if (SetLayerEnabledFn)
+	{
+		SetLayerEnabledFn(Context, ImageryLayer, Request.bImagery ? 1 : 0);
+		SetLayerEnabledFn(Context, RoutesLayer, 0);
+		SetLayerEnabledFn(Context, BuildingsLayer, 0);
+	}
+	if (Request.bBuildings && !SetLayerEnabledLocked(BuildingsLayer, true, OutError))
+	{
+		UE_LOG(LogGopherGIS, Error, TEXT("%s"), *OutError);
+		return false;
+	}
+
+	// GopherGIS builds the scene here: the ArcGIS plugin downloads imagery tiles and the
+	// OpenStreetMap plugin downloads and triangulates the buildings.
 	void* Scene = CreateSceneCornersFn(Context,
-		static_cast<float>(TopLeftLat), static_cast<float>(TopLeftLon),
-		static_cast<float>(BotRightLat), static_cast<float>(BotRightLon));
+		static_cast<float>(Request.TopLeftLat), static_cast<float>(Request.TopLeftLon),
+		static_cast<float>(Request.BotRightLat), static_cast<float>(Request.BotRightLon));
 	if (!Scene)
 	{
 		OutError = TEXT("GopherGIS couldn't build a scene for that box. Top Left must be north-west of Bot Right.");
@@ -178,7 +296,7 @@ bool FGopherGISLibrary::FetchTiles(double TopLeftLat, double TopLeftLon, double 
 		return false;
 	}
 
-	const int32 TileCount = TileCountFn(Scene);
+	const int32 TileCount = Request.bImagery ? TileCountFn(Scene) : 0;
 	for (int32 Index = 0; Index < TileCount; Index++)
 	{
 		FGopherGISTile Tile;
@@ -194,12 +312,32 @@ bool FGopherGISLibrary::FetchTiles(double TopLeftLat, double TopLeftLon, double 
 				Tile.Pixels.Reset();
 			}
 		}
-		OutTiles.Add(MoveTemp(Tile));
+		OutResult.Tiles.Add(MoveTemp(Tile));
+	}
+
+	if (Request.bBuildings)
+	{
+		CopyBuildingsLocked(Scene, OutResult.Buildings);
 	}
 
 	// Destroy the scene before the context (the context lives until Unload).
 	DestroySceneFn(Scene);
 
-	UE_LOG(LogGopherGIS, Log, TEXT("Fetched %d GopherGIS tile(s)."), OutTiles.Num());
+	UE_LOG(LogGopherGIS, Log, TEXT("Fetched %d GopherGIS tile(s) and %d building triangle(s)."),
+		OutResult.Tiles.Num(), OutResult.Buildings.NumTriangles());
 	return true;
+}
+
+bool FGopherGISLibrary::FetchTiles(double TopLeftLat, double TopLeftLon, double BotRightLat, double BotRightLon,
+	TArray<FGopherGISTile>& OutTiles, FString& OutError)
+{
+	FGopherGISFetchRequest Request;
+	Request.TopLeftLat = TopLeftLat;
+	Request.TopLeftLon = TopLeftLon;
+	Request.BotRightLat = BotRightLat;
+	Request.BotRightLon = BotRightLon;
+	FGopherGISFetchResult Result;
+	const bool bOk = Fetch(Request, Result, OutError);
+	OutTiles = MoveTemp(Result.Tiles);
+	return bOk;
 }
