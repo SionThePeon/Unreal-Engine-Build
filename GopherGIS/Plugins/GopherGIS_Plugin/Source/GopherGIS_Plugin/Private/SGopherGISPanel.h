@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GopherGISLibrary.h"
 #include "Engine/Texture2D.h"
 #include "Input/Reply.h"
 #include "Styling/SlateBrush.h"
@@ -10,7 +11,6 @@
 class SEditableTextBox;
 class SImage;
 class STextBlock;
-class FGopherGISLibrary;
 class UWorld;
 
 class SGopherGISPanel : public SCompoundWidget
@@ -40,7 +40,8 @@ private:
 
 	/** Shows a progress message, error, or tile summary below the preview. */
 	void SetStatus(const FText& Text);
-	bool UpdatePreviewImage(FIntPoint Size, TArray<uint8> Pixels);
+	/** Shows DisplayPixels (imagery plus overlays) if given, and keeps Pixels (clean imagery) for Generate. */
+	bool UpdatePreviewImage(FIntPoint Size, TArray<uint8> Pixels, TArray<uint8> DisplayPixels = TArray<uint8>());
 
 	/** Parses "latitude, longitude". */
 	static bool ParseLatLon(const FString& Text, double& OutLat, double& OutLon);
@@ -59,8 +60,11 @@ private:
 	FBox2D PreviewUVs = FBox2D(ForceInit);
 	FIntPoint PreviewSize = FIntPoint::ZeroValue;
 	TArray<uint8> PreviewPixels;
+	/** Buildings from the last Preview (empty unless Include buildings was checked). */
+	FGopherGISBuildingMesh PreviewBuildings;
 
 	TSharedPtr<FGopherGISLibrary> Library;
 	bool bIsFetching = false;
 	bool bIsGenerating = false;
+	bool bIncludeBuildings = false;
 };

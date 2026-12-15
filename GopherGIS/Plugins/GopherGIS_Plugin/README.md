@@ -12,6 +12,15 @@
 
 The panel stitches the tiles into one image. It also records where the exact selection falls inside the image, since the crop can include partial pixels at the edges.
 
+## Buildings
+
+When **Include buildings (OpenStreetMap)** is checked, [GopherGISLibrary.cpp](Source/GopherGIS_Plugin/Private/GopherGISLibrary.cpp) turns on GopherGIS's `Open Street Map - Buildings` layer (`ggis_set_layer_enabled`) for the same scene as the imagery. GopherGIS downloads the OpenStreetMap data, extrudes each building to its `height` tag (or 3 m per `building:levels`, 8 m by default) and adds walls and a flat roof to one mesh. The plugin copies it with `ggis_mesh_info`, `ggis_mesh_copy_vertices` and `ggis_mesh_copy_indices` into an `FGopherGISBuildingMesh`:
+
+- `LatLonHeight`: one `FVector3f` per vertex, X = latitude, Y = longitude (degrees), Z = height above the ground (meters).
+- `Indices`: three per triangle.
+
+The preview outlines each footprint in yellow on a copy of the imagery, so the terrain texture stays clean. **Generate** passes the buildings, the previewed area and the new Landscape to `FGopherGISBuildingBuilder::Build` ([GopherGISBuildingBuilder.cpp](Source/GopherGIS_Plugin/Private/GopherGISBuildingBuilder.cpp)), which is where the meshes get made. `FGopherGISBuildingBuilder::ToLocalCm` converts a vertex into the Landscape's layout: centimeters from its center, +X east, +Y south, using the same Web Mercator spacing as the terrain. `ToWorld` adds the Landscape's position and rotation. Heights are above the ground, so place each building's base on the terrain surface, for example with a line trace.
+
 ## Elevation from USGS 3DEP and Amazon S3
 
 [Export-TerrariumLandscape.ps1](Resources/Export-TerrariumLandscape.ps1) first requests a floating-point elevation raster from the USGS 3DEP service. It requests the selected area in Web Mercator so the samples line up with the satellite preview. Where finer 3DEP data is available, such as 1-meter data in parts of the U.S., the Landscape can capture more local terrain detail. The exported grid stays at 505 × 505, so a smaller selection can preserve more of that detail. [USGS elevation products and coverage](https://www.usgs.gov/3d-elevation-program/about-3dep-products-services) · [USGS elevation service](https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer)
