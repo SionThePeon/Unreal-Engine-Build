@@ -37,13 +37,14 @@ FName FGopherGIS_PluginStyle::GetStyleSetName()
 
 const FVector2D Icon16x16(16.0f, 16.0f);
 const FVector2D Icon20x20(20.0f, 20.0f);
+const FVector2D Icon40x40(40.0f,40.0f);
 
 TSharedRef< FSlateStyleSet > FGopherGIS_PluginStyle::Create()
 {
 	TSharedRef< FSlateStyleSet > Style = MakeShareable(new FSlateStyleSet("GopherGIS_PluginStyle"));
 	Style->SetContentRoot(IPluginManager::Get().FindPlugin("GopherGIS_Plugin")->GetBaseDir() / TEXT("Resources"));
 
-	Style->Set("GopherGIS_Plugin.PluginAction", new IMAGE_BRUSH_SVG(TEXT("PlaceholderButtonIcon"), Icon20x20));
+	Style->Set("GopherGIS_Plugin.PluginAction", new IMAGE_BRUSH(TEXT("Icon128"), Icon40x40));
 	return Style;
 }
 
