@@ -1,44 +1,60 @@
-# GopherGIS terrain plugin
+# GopherGIS editor plugin
 
-**Preview** gets satellite imagery for the selected area. **Generate** gets elevation for the same area, builds an Unreal Landscape, and applies the satellite image as its material.
+Use **Window > GopherGIS** to turn a set of coordinates into a real-world landscape. For installation and a sample map, start with the [project README](../../../README.md#setup).
 
-## Satellite imagery
+The two buttons split the work. **Preview** downloads the satellite image and optional buildings. **Generate** gets the elevation and places everything in your level.
 
-[GopherGISLibrary.cpp](Source/GopherGIS_Plugin/Private/GopherGISLibrary.cpp) calls the GopherGIS bridge to fetch tiles. The bridge is built in the UnrealIntegration repo (`external/unreal`); see the [setup steps](../../../README.md#setup).
+## Preview
 
-1. `ggis_create_scene_corners` requests imagery for the northwest and southeast corners of the selection.
-2. `ggis_tile_count` gives the number of tiles. `ggis_tile_info` gives each tile's position, zoom, and size. `ggis_tile_copy_pixels` copies its RGBA pixels into Unreal.
-3. `ggis_destroy_scene` releases the bridge data after the pixels are copied.
+[SGopherGISPanel.cpp](Source/GopherGIS_Plugin/Private/SGopherGISPanel.cpp) takes the center point and the width and height in miles. It works out the northwest and southeast corners of the area.
 
-The panel stitches the tiles into one image. It also records where the exact selection falls inside the image, since the crop can include partial pixels at the edges.
+[GopherGISLibrary.cpp](Source/GopherGIS_Plugin/Private/GopherGISLibrary.cpp) sends those corners to the bridge in UnrealIntegration. The bridge returns small square images called tiles. The plugin copies the pixels into Unreal, joins the tiles and crops the image to your selection.
 
-## Buildings
+If you check **Include buildings (OpenStreetMap)** before clicking **Preview**, the bridge also returns a 3D mesh. The yellow outlines are drawn on a separate copy of the image so they don't end up on the Landscape.
 
-When **Include buildings (OpenStreetMap)** is checked, [GopherGISLibrary.cpp](Source/GopherGIS_Plugin/Private/GopherGISLibrary.cpp) turns on GopherGIS's `Open Street Map - Buildings` layer (`ggis_set_layer_enabled`) for the same scene as the imagery. GopherGIS downloads the OpenStreetMap data, extrudes each building to its `height` tag (or 3 m per `building:levels`, 8 m by default) and adds walls and a flat roof to one mesh. The plugin copies it with `ggis_mesh_info`, `ggis_mesh_copy_vertices` and `ggis_mesh_copy_indices` into an `FGopherGISBuildingMesh`:
+## Generate
 
-- `LatLonHeight`: one `FVector3f` per vertex, X = latitude, Y = longitude (degrees), Z = height above the ground (meters).
-- `Indices`: three per triangle.
+### Ground elevation
 
-The preview outlines each footprint in yellow on a copy of the imagery, so the terrain texture stays clean. **Generate** passes the buildings, the previewed area and the new Landscape to `FGopherGISBuildingBuilder::Build` ([GopherGISBuildingBuilder.cpp](Source/GopherGIS_Plugin/Private/GopherGISBuildingBuilder.cpp)), which is where the meshes get made. `FGopherGISBuildingBuilder::ToLocalCm` converts a vertex into the Landscape's layout: centimeters from its center, +X east, +Y south, using the same Web Mercator spacing as the terrain. `ToWorld` adds the Landscape's position and rotation. Heights are above the ground, so place each building's base on the terrain surface, for example with a line trace.
+[Export-TerrariumLandscape.ps1](Resources/Export-TerrariumLandscape.ps1) tries USGS 3DEP first. If that doesn't return usable elevation data, it tries AWS Terrain Tiles. The panel reports which source worked.
 
-## Elevation from USGS 3DEP and Amazon S3
+The script produces two files.
 
-[Export-TerrariumLandscape.ps1](Resources/Export-TerrariumLandscape.ps1) first requests a floating-point elevation raster from the USGS 3DEP service. It requests the selected area in Web Mercator so the samples line up with the satellite preview. Where finer 3DEP data is available, such as 1-meter data in parts of the U.S., the Landscape can capture more local terrain detail. The exported grid stays at 505 × 505, so a smaller selection can preserve more of that detail. [USGS elevation products and coverage](https://www.usgs.gov/3d-elevation-program/about-3dep-products-services) · [USGS elevation service](https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer)
+- A **16-bit PNG** stores a 505 x 505 grid of heights. Dark pixels are low spots and light pixels are high spots.
+- A **JSON file** stores the map boundaries, elevation range and Unreal scale values. Without it, you wouldn't know if a change from black to white meant a small hill or a mountain.
 
-If the request fails or 3DEP has missing samples, the exporter switches the entire selection to AWS Terrain Tiles. It requests `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{zoom}/{x}/{y}.png` for each tile needed to cover the area.
+[GopherGISTerrainBuilder.cpp](Source/GopherGIS_Plugin/Private/GopherGISTerrainBuilder.cpp) imports the heights into an Unreal Landscape and applies the satellite image. The preview crop rounds out to whole pixels, so the plugin keeps track of where the exact map edges fall inside the texture.
 
-The tiles use the Terrarium format. Each RGB pixel encodes one elevation in meters.
+### Buildings and collision
 
-```text
-elevation = red * 256 + green + blue / 256 - 32768
-```
+OpenStreetMap supplies building outlines and, when available, height information. UnrealIntegration turns the outlines into walls and roofs. It uses the listed height first, then estimates 3 meters per floor if a floor count is available. Otherwise it uses 8 meters.
 
-For AWS, the exporter joins the tiles, repairs narrow strips of bad elevation data, and samples the selected area onto a 505 × 505 grid. Both sources use the same Landscape import path, and the panel reports which source supplied the elevation.
+[GopherGISBuildingBuilder.cpp](Source/GopherGIS_Plugin/Private/GopherGISBuildingBuilder.cpp) places the buildings on the Landscape. Each vertex comes in as latitude, longitude and height above ground. The builder converts that position to Unreal centimeters, looks up the ground height there and adds the vertex height. For example, a roof 8 meters above ground sits 800 Unreal units above the terrain at that point.
 
-## From grayscale to Landscape
+All buildings from one run share a single procedural mesh called `GopherGIS_Buildings`. Unreal uses the same triangles for rendering and collision, so a player can collide with the walls and roofs. There's no extra setting to turn on.
 
-The exporter saves the grid as a **16-bit grayscale PNG**. For an area with varying elevation, black (`0`) represents the lowest sample, white (`65535`) represents the highest, and the shades in between represent intermediate heights.
+**Generating again adds another building actor.** If you're replacing an earlier set, remove the old actor in the Outliner. The Landscape updates in place.
 
-The PNG stores the relative heights. A companion JSON file stores the geographic bounds, elevation range, and Unreal scales needed to restore the real-world height and size. [GopherGISTerrainBuilder.cpp](Source/GopherGIS_Plugin/Private/GopherGISTerrainBuilder.cpp) imports the PNG as a Landscape, applies those scales, and maps the satellite image onto the matching area.
+## Where to look when something goes wrong
 
-See the [Minneapolis and Mount Everest examples](../../../README.md#terrain-examples) for two exported heightmaps.
+| Problem | Start here |
+| --- | --- |
+| Preview can't find the bridge | Check the [bridge build and folder paths](../../../README.md#troubleshooting). |
+| The image loads but buildings are missing | Try a smaller area and preview again with buildings checked. Look for a triangle count in the panel. |
+| Preview works but the terrain fails | Check the elevation export step. Preview only tests the imagery and any requested buildings. |
+| A player walks through older buildings | Remove the old building actor and generate it again with the updated plugin. |
+
+## Bridge data for developers
+
+If you're changing the C++ code, these are the calls to follow in `GopherGISLibrary.cpp`.
+
+| Task | Bridge calls |
+| --- | --- |
+| Choose layers and request an area | `ggis_set_layer_enabled`, `ggis_create_scene_corners` |
+| Read image tiles | `ggis_tile_count`, `ggis_tile_info`, `ggis_tile_copy_pixels` |
+| Copy building geometry | `ggis_mesh_info`, `ggis_mesh_copy_vertices`, `ggis_mesh_copy_indices` |
+| Release the scene after copying | `ggis_destroy_scene` |
+
+In `FGopherGISBuildingMesh`, each `LatLonHeight` entry holds latitude and longitude in degrees and height in meters. Every group of three entries in `Indices` points to the vertices of one triangle.
+
+For AWS tiles, the exporter decodes each pixel with `elevation in meters = red * 256 + green + blue / 256 - 32768`. It samples the result in Web Mercator, the same map projection used by the imagery. See the [sample heightmaps](../../../README.md#terrain-examples) to compare two areas.
