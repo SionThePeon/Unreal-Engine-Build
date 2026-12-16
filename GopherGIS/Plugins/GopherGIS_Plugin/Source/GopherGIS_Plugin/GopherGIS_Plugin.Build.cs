@@ -35,6 +35,7 @@ public class GopherGIS_Plugin : ModuleRules
 			"Json",
 			"Landscape",
 			"Foliage",
+			"ProceduralMeshComponent"
 		});
 	}
 
