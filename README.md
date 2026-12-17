@@ -49,6 +49,8 @@ In `Unreal-Engine-Build\GopherGIS`, open `GopherGIS.uproject` and let Unreal bui
 
 ## Your first map
 
+Watch how to [open GopherGIS from the toolbar or Window menu](docs/demos/open-gophergis.mp4) (11 seconds), then [preview a map and generate a landscape with buildings](docs/demos/generate-landscape.mp4) (41 seconds).
+
 1. Open a level and choose **Window > GopherGIS**.
 2. Try `44.972490, -93.235428` in Minneapolis. Set width and height to `0.5` miles each. The panel limits each side to 2 miles.
 3. Check **Include buildings (OpenStreetMap)** if you want buildings. Click **Preview**. Yellow lines show where buildings will go. They won't appear on the ground texture.
