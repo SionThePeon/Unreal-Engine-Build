@@ -765,7 +765,7 @@ void SGopherGISPanel::ApplyHeightmap(UWorld& World, const FString& Heightmap)
 
 	// Hand the previewed buildings to the building builder, placed relative to the new Landscape.
 	FText Message = Result.Message;
-	if (Result.bSuccess && !PreviewBuildings.IsEmpty() && !Result.SpawnedActors.IsEmpty() && Result.SpawnedActors[0])
+	if (Result.bSuccess && bIncludeBuildings && !PreviewBuildings.IsEmpty() && !Result.SpawnedActors.IsEmpty() && Result.SpawnedActors[0])
 	{
 		AActor* Terrain = Result.SpawnedActors[0];
 		FGopherGISBuildingRequest BuildingRequest;

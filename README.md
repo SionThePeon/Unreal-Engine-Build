@@ -1,66 +1,98 @@
-# Unreal-Engine-Build
-Unreal Editor project for the GopherGIS plugin.
+# GopherGIS for Unreal Engine 5.8
+
+Pick a spot on the map and GopherGIS builds an editable Unreal Landscape from real elevation data. It lays satellite imagery over the ground and can add buildings from OpenStreetMap.
+
+If you've already built the project, skip to [your first map](#your-first-map).
 
 ## Setup
 
-The plugin gets its data through the GopherGIS bridge, which is built in the UnrealIntegration repo
-(`external/unreal`). Clone that repo **next to this one** and build it first:
+On Windows you'll need Unreal Engine 5.8, Visual Studio with C++ tools, CMake, Git and vcpkg. The commands below assume vcpkg is in `C:\vcpkg`. Use a Developer PowerShell window for Visual Studio so it can find CMake.
 
+### 1. Get both repos
+
+[UnrealIntegration](https://github.com/csci-3081-20-f26/UnrealIntegration) contains the bridge, a DLL that lets Unreal request imagery and buildings. It's a separate repo now. If you already have both folders, skip the clone.
+
+From the folder **containing** `Unreal-Engine-Build`, run
+
+```powershell
+git clone https://github.com/csci-3081-20-f26/UnrealIntegration.git
 ```
-D:\Projects\UnrealIntegration          (or UnrealIntegration-main)
-D:\Projects\Unreal-Engine-Build
+
+Your folders should look like this.
+
+```text
+Projects/
+  UnrealIntegration/
+  Unreal-Engine-Build/
+    GopherGIS/
+      GopherGIS.uproject
 ```
 
-1. Build UnrealIntegration as its README describes. On Windows, install the libraries with
-   `C:\vcpkg\vcpkg install curl:x64-windows pkgconf:x64-windows glfw3:x64-windows`, then from that repo's root:
-   ```powershell
-   mkdir build; cd build
-   cmake .. "-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake" "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DPKG_CONFIG_EXECUTABLE=C:/vcpkg/installed/x64-windows/tools/pkgconf/pkgconf.exe"
-   cmake --build . --config Release --target fetch_test
-   ```
-   This puts the bridge and the plugins it loads in `UnrealIntegration/build/unreal`.
-2. Build and open this project (`GopherGIS/GopherGIS.uproject`). When it compiles, the plugin finds
-   UnrealIntegration next to this repo, takes the bridge header from it, and loads the bridge from its
-   `build/unreal` folder.
+### 2. Build the bridge
 
-If UnrealIntegration is somewhere else, set the `GOPHERGIS_DIR` environment variable to its folder
-before building. To load a bridge from a different build folder at runtime, set `GOPHERGIS_BUILD_DIR`
-to a folder containing `bin/gophergis_bridge.dll` and `plugins/`.
+From that same parent folder, run
 
-## Generate textured terrain in GopherGIS
+```powershell
+Set-Location .\UnrealIntegration
+C:\vcpkg\vcpkg.exe install curl:x64-windows pkgconf:x64-windows glfw3:x64-windows
+cmake -S . -B build "-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake" "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DPKG_CONFIG_EXECUTABLE=C:/vcpkg/installed/x64-windows/tools/pkgconf/pkgconf.exe"
+cmake --build build --config Release --target fetch_test
+```
 
-Enter the center as latitude and longitude, then enter width and height in miles. **Preview** caps each side at 2.0 miles. Once the satellite imagery appears, click **Generate**. On Windows, the plugin tries USGS 3DEP first and falls back to AWS Terrain Tiles when 3DEP data is unavailable. Try center `44.972490, -93.235428`, width `1.43`, and height `0.88`.
+Building `fetch_test` also builds the bridge and both data plugins. Run `.\build\unreal\bin\fetch_test.exe` to try a Minneapolis download before opening Unreal. Look for a count of tiles with images and a building triangle count.
 
-USGS 3DEP can produce more detailed terrain in U.S. areas with high-resolution coverage. The improvement depends on the local source data and the size of your selection. Both providers use a 505 × 505 heightmap, so smaller selections can preserve finer details. [USGS elevation products and coverage](https://www.usgs.gov/3d-elevation-program/about-3dep-products-services)
+After pulling bridge changes, close Unreal and rerun the last build command from `UnrealIntegration`.
 
-Generate creates a native Unreal Landscape called `GopherGIS_Terrain` and applies the satellite imagery. If the level has a previously generated GopherGIS plane, Generate replaces it with a Landscape centered at the same horizontal location. After generation, the editor selects the Landscape and frames it in the viewport. Running Generate again updates the Landscape's base elevation layer. Use a separate edit layer for sculpting you want to keep through regeneration. Open **Landscape → Sculpt** to edit it. Save the level and generated material and texture under **Content → GopherGIS** to keep it.
+### 3. Open the project
 
-## Buildings
+In `Unreal-Engine-Build\GopherGIS`, open `GopherGIS.uproject` and let Unreal build the modules if prompted. To build in Visual Studio, right-click the project file, generate Visual Studio project files, then open the solution and build **Development Editor** for **Win64**.
 
-Check **Include buildings (OpenStreetMap)** before clicking **Preview**. GopherGIS's OpenStreetMap plugin downloads the buildings in the area, and the preview outlines their footprints in yellow. The status text shows how many triangles came back and the tallest building. OpenStreetMap refuses very large or dense areas, so keep the area under about a square mile, for example center `44.972490, -93.235428`, width `0.5`, height `0.5`.
+## Your first map
 
-The buildings arrive in Unreal as one triangle mesh (`FGopherGISBuildingMesh`: latitude, longitude and height in meters per vertex). **Generate** passes them, with the new Landscape, to `FGopherGISBuildingBuilder::Build` in [GopherGISBuildingBuilder.cpp](GopherGIS/Plugins/GopherGIS_Plugin/Source/GopherGIS_Plugin/Private/GopherGISBuildingBuilder.cpp). That is where the building meshes get made. `ToWorld` places each vertex next to the terrain.
+1. Open a level and choose **Window > GopherGIS**.
+2. Try `44.972490, -93.235428` in Minneapolis. Set width and height to `0.5` miles each. The panel limits each side to 2 miles.
+3. Check **Include buildings (OpenStreetMap)** if you want buildings. Click **Preview**. Yellow lines show where buildings will go. They won't appear on the ground texture.
+4. Click **Generate**. The editor centers the view on `GopherGIS_Terrain`. Buildings appear as one actor called `GopherGIS_Buildings`. **Building collision is automatic** and uses the walls and roofs.
+5. Save the level and the new assets in **Content > GopherGIS**.
+
+Changed the location, size or building selection? Click **Preview** again before generating.
+
+### Generating again
+
+Generate updates the existing Landscape's base elevation. Use a separate Landscape edit layer for any sculpting you want to keep. Older projects with a GopherGIS plane get a Landscape in its place.
+
+Each time you generate buildings, the plugin adds a new actor. Remove the old buildings in the Outliner first if you're replacing them. This also applies to buildings made before collision was added. Unchecking the box leaves existing buildings in the level.
+
+## Troubleshooting
+
+- **Missing `gophergis_bridge.dll`**. Check for `UnrealIntegration\build\unreal\bin\gophergis_bridge.dll`. If it's missing, repeat step 2. An old DLL under `Plugins\gophergis_bridge` won't be picked up.
+- **Different folder layout**. Set `GOPHERGIS_DIR` to the UnrealIntegration repo before compiling. For a custom build, set `GOPHERGIS_BUILD_DIR` to the folder containing both `bin` and `plugins` before opening Unreal.
+- **No buildings in the preview**. Check the box before previewing. Try a smaller area in a city. Large requests can fail, and some areas have little OpenStreetMap coverage.
+- **Terrain looks too smooth**. Every heightmap has 505 x 505 samples. A smaller area puts those samples closer together. Detail also depends on the available elevation data.
 
 ## Terrain examples
 
-These are 505 × 505 heightmaps exported from AWS Terrain Tiles. Lighter pixels represent higher ground within each selection.
+These AWS heightmaps show how the ground changes within each area. Lighter pixels mean higher ground. Each image has its own height range.
 
 | Minneapolis, Minnesota | Mount Everest |
 | --- | --- |
-| ![Minneapolis elevation heightmap](terrain-sample.png) | ![Mount Everest elevation heightmap](docs/images/everest-heightmap.png) |
-| Center `44.972490, -93.235428` · 1.43 × 0.88 mi | Center `27.988100, 86.925000` · 1.70 × 1.70 mi |
+| ![Minneapolis heightmap](terrain-sample.png) | ![Mount Everest heightmap](docs/images/everest-heightmap.png) |
+| `44.972490, -93.235428` | `27.988100, 86.925000` |
+| 1.43 x 0.88 miles | 1.70 x 1.70 miles |
 
 ## Manual Landscape import
 
-Use the same center, width and height as the GopherGIS imagery preview. From the repository root, run this in Windows PowerShell. The script uses the same 3DEP and AWS fallback as the panel.
+You can skip this if you use **Generate**. To get a heightmap without opening Unreal, run these commands from `Unreal-Engine-Build` in Windows PowerShell.
 
 ```powershell
 New-Item -ItemType Directory -Path build -Force | Out-Null
 .\tools\Export-TerrariumLandscape.ps1 -Latitude 44.972490 -Longitude -93.235428 -WidthMiles 1.43 -HeightMiles 0.88 -Output build\terrain-sample.png
 ```
 
-1. In Unreal Editor, open **Landscape → Manage → New Landscape → Import from File** and choose the 16-bit grayscale PNG. Use the full 505 × 505 resolution. One valid layout uses 63 quads per section, one section per component and 8 × 8 components.
-2. With zero rotation, set X scale to `landscape.eastWestScale` and Y scale to `landscape.northSouthScale` from the JSON. Set Z scale to `landscape.zScale` and the Landscape actor's Z location to `landscape.actorZCm` for elevations relative to the source zero.
-3. Place or rotate the Landscape to match your scene. The PNG runs west to east across columns and north to south down rows. Confirm the northwest corner using a recognizable feature before overlaying the imagery.
+Keep the PNG and JSON together. The PNG holds the shape of the ground. The JSON tells Unreal how big and how high it should be.
 
-The JSON records the exact selection bounds and the elevation range of the exported samples. The Landscape uses the panel's width and height in miles, with samples evenly spaced in Web Mercator across that footprint. Use the same projected bounds for the imagery material. The existing preview rounds its crop outward to full imagery pixels. For precise alignment, map the Landscape bounds into the preview texture using its actual crop edges. In imagery world pixels, use `u = (x - cropLeft) / (cropRight - cropLeft)` and `v = (y - cropTop) / (cropBottom - cropTop)`.
+1. In **Landscape > Manage > New Landscape > Import from File**, select the 16-bit PNG. Use 505 x 505 pixels, 63 quads per section, one section per component and 8 x 8 components.
+2. Open the JSON. Under `landscape`, use `eastWestScale`, `northSouthScale` and `zScale` for X, Y and Z scale. Set the actor's Z location to `actorZCm`.
+3. Start with zero rotation. The top left of the image is northwest. Check a landmark if you're lining up your own imagery.
+
+See the [plugin README](GopherGIS/Plugins/GopherGIS_Plugin/README.md) for how the imagery, terrain and buildings fit together.

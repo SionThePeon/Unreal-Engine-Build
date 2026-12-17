@@ -170,12 +170,16 @@ FGopherGISBuildingResult FGopherGISBuildingBuilder::Build(UWorld* World, const F
 	Component->CreationMethod = EComponentCreationMethod::Instance; //Mark component as added in the editor so it saves w/ the level
 	Actor->SetRootComponent(Component); //Make the mesh the actor's root so it must transform
 	Actor->AddInstanceComponent(Component); //Register as an instance component so it shows in the details panel.
+	// Use the existing walls and roofs for simple queries such as character movement.
+	Component->bUseComplexAsSimpleCollision = true;
+	Component->SetCollisionProfileName(TEXT("BlockAllDynamic"));
 	Component->RegisterComponent(); //Register with the world so it renders/exists physically
 	Actor->SetActorLocation(Pivot); //Re-apply the position now that a root component exists.
 
 
 	//Create mesh section 0 from our arrays.
-	Component->CreateMeshSection(0,Positions,Tris,Normals,TArray<FVector2D>(),TArray<FColor>(),TArray<FProcMeshTangent>(),false);
+	Component->CreateMeshSection(0, Positions, Tris, Normals, TArray<FVector2D>(), TArray<FColor>(),
+		TArray<FProcMeshTangent>(), true);
 
 	//Load a simple material and apply it if loaded.
 	if (UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr,
