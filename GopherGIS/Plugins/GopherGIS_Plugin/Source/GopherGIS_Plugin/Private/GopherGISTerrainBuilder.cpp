@@ -140,11 +140,11 @@ bool ReadHeightmap(const FString& Path, FImage& Image)
 	IImageWrapperModule& ImageWrapper = FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
 	const TSharedPtr<IImageWrapper> PNG = ImageWrapper.CreateImageWrapper(EImageFormat::PNG);
 	// Bound the number of vertices created from a selected file.
-	constexpr int64 MaxDimension = 1025;
+	constexpr int64 MaxTerrainPngDimension = 1025;
 	return PNG.IsValid() && PNG->SetCompressed(Data.GetData(), Data.Num())
 		&& PNG->GetBitDepth() == 16 && PNG->GetFormat() == ERGBFormat::Gray
-		&& PNG->GetWidth() >= 2 && PNG->GetWidth() <= MaxDimension
-		&& PNG->GetHeight() >= 2 && PNG->GetHeight() <= MaxDimension
+		&& PNG->GetWidth() >= 2 && PNG->GetWidth() <= MaxTerrainPngDimension
+		&& PNG->GetHeight() >= 2 && PNG->GetHeight() <= MaxTerrainPngDimension
 		&& ImageWrapper.DecompressImage(Data.GetData(), Data.Num(), Image) && Image.Format == ERawImageFormat::G16;
 }
 
