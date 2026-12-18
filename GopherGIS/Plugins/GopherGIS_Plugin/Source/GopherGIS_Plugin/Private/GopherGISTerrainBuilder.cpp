@@ -1,6 +1,7 @@
-﻿#include "GopherGISTerrainBuilder.h"
+#include "GopherGISTerrainBuilder.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "GopherGISLighting.h"
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/StaticMesh.h"
@@ -169,7 +170,7 @@ UMaterial* MakeSatelliteMaterial(const FString& Folder, const FGopherGISTerrainR
 	Texture->PostEditChange();
 
 	UMaterial* Material = CreateTerrainAsset<UMaterial>(Folder, TEXT("M_Satellite"));
-	Material->SetShadingModel(MSM_Unlit);
+	Material->SetShadingModel(MSM_DefaultLit);
 	UMaterialExpressionTextureSample* Sampler = NewObject<UMaterialExpressionTextureSample>(Material);
 	Sampler->Texture = Texture;
 	Sampler->SamplerType = SAMPLERTYPE_Color;
@@ -190,7 +191,9 @@ UMaterial* MakeSatelliteMaterial(const FString& Folder, const FGopherGISTerrainR
 	Material->GetExpressionCollection().AddExpression(Offset);
 	Material->GetExpressionCollection().AddExpression(UV);
 	Material->GetExpressionCollection().AddExpression(Sampler);
-	Material->GetEditorOnlyData()->EmissiveColor.Connect(0, Sampler);
+	Material->GetEditorOnlyData()->BaseColor.Connect(0, Sampler);
+	Material->GetEditorOnlyData()->Roughness.UseConstant = true;
+	Material->GetEditorOnlyData()->Roughness.Constant = 0.95f;
 	Material->PostEditChange();
 	return Material;
 }
@@ -336,8 +339,11 @@ FGopherGISTerrainResult FGopherGISTerrainBuilder::Build(UWorld* World, const FGo
 		Asset->MarkPackageDirty();
 	}
 
+	Result.Bounds = Landscape->GetComponentsBoundingBox(true);
+	FGopherGISLighting::Setup(*World, Result.Bounds, Request.bIncludeSun);
 	Landscape->MarkPackageDirty();
 	Result.SpawnedActors.Add(Landscape);
+	Result.Satellite = Texture;
 	Result.bSuccess = true;
 	if (bUpdating)
 	{

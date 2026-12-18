@@ -1,16 +1,14 @@
 #include "GopherGISBuildingBuilder.h"
 
 #include "Engine/World.h"
+#include "Engine/Level.h"
 #include "GameFramework/Actor.h"
 
 #include "ProceduralMeshComponent.h"
 #include "LandscapeProxy.h"
 #include "Materials/MaterialInterface.h"
-#include "ScopedTransaction.h"
 
 #define LOCTEXT_NAMESPACE "GopherGISBuildingBuilder"
-
-DEFINE_LOG_CATEGORY_STATIC(LogGopherGISBuildings, Log, All);
 
 namespace
 {
@@ -57,6 +55,162 @@ FVector FGopherGISBuildingBuilder::ToWorld(const FGopherGISBuildingRequest& Requ
 	return Request.TerrainCenter + Request.TerrainRotation.RotateVector(Local);
 }
 
+// BuildingLayer emits consecutive wall quads (A, B, topA / topA, B, topB)
+// followed by independent roof triangles for each OSM way.
+void FGopherGISBuildingBuilder::OrientBuildingFaces(const FGopherGISBuildingMesh& Mesh, TArray<FVector>& Points, TArray<int32>& Tris)
+{
+	const auto IsRoof = [&](int32 I)
+	{
+		return Mesh.LatLonHeight[Tris[I]].Z > 0 && Mesh.LatLonHeight[Tris[I+1]].Z > 0
+			&& Mesh.LatLonHeight[Tris[I+2]].Z > 0;
+	};
+	int32 I = 0;
+	while (I + 2 < Tris.Num())
+	{
+		const int32 Begin = I;
+		double Area = 0;
+		double Base = -DBL_MAX;
+		const FVector Origin = Points[Tris[I]];
+		while (I + 5 < Tris.Num() && !IsRoof(I) && Tris[I+2] == Tris[I+3] && Tris[I+1] == Tris[I+4])
+		{
+			const FVector A = Points[Tris[I]];
+			const FVector B = Points[Tris[I+1]];
+			Area += FVector::CrossProduct(A - Origin, B - Origin).Z;
+			Base = FMath::Max3(Base, A.Z, B.Z);
+			I += 6;
+			if (B.Equals(Origin, 0.01))
+				break;
+		}
+		const int32 Roof = I;
+		while (I + 2 < Tris.Num() && IsRoof(I))
+			I += 3;
+		if (I == Begin)
+		{
+			// Unrecognized triangle layout. Preserve the bridge's original conversion.
+			Swap(Tris[I+1], Tris[I+2]);
+			I += 3;
+			continue;
+		}
+		for (int32 T = Begin; T < I; T += 3)
+		{
+			// Keep the feet on the terrain, but give the eaves and roof one elevation.
+			if (Roof > Begin)
+			{
+				for (int32 K = T; K < T + 3; ++K)
+				{
+					const int32 V = Tris[K];
+					if (Mesh.LatLonHeight[V].Z > 0)
+						Points[V].Z = Base + Mesh.LatLonHeight[V].Z * 100.0;
+				}
+			}
+			const FVector& A = Points[Tris[T]];
+			const bool Flip = T < Roof ? Area >= 0 :
+				FVector::CrossProduct(Points[Tris[T+1]] - A, Points[Tris[T+2]] - A).Z > 0;
+			if (Flip)
+				Swap(Tris[T+1], Tris[T+2]);
+		}
+	}
+}
+
+namespace
+{
+	double GroundHeight(ALandscapeProxy* Landscape, const FVector& Point, double Fallback)
+	{
+		if (!Landscape)
+			return Fallback;
+		auto Height = Landscape->GetHeightAtLocation(Point, EHeightfieldSource::Complex);
+		if (!Height)
+			Height = Landscape->GetHeightAtLocation(Point, EHeightfieldSource::Editor);
+		return Height ? double(*Height) : Fallback;
+	}
+
+	FVector CreateBuildingVertices(const FGopherGISBuildingRequest& Request, TArray<FVector>& Positions)
+	{
+		auto* Landscape = Cast<ALandscapeProxy>(Request.Terrain);
+		// Wall and roof triangles repeat the same footprint coordinates.
+		TMap<FVector2f, FVector> Ground;
+		FBox Bounds(ForceInit);
+		Positions.Reserve(Request.Buildings->LatLonHeight.Num());
+		for (const FVector3f& Vertex : Request.Buildings->LatLonHeight)
+		{
+			const FVector2f Key(Vertex.X, Vertex.Y);
+			FVector* Base = Ground.Find(Key);
+			if (!Base)
+			{
+				FVector Point = FGopherGISBuildingBuilder::ToWorld(Request, FVector3f(Vertex.X, Vertex.Y, 0));
+				Point.Z = GroundHeight(Landscape, Point, Request.TerrainCenter.Z);
+				Base = &Ground.Add(Key, Point);
+				Bounds += Point;
+			}
+			Positions.Add(*Base + FVector(0, 0, Vertex.Z * 100.0));
+		}
+
+		const FVector Pivot(Bounds.GetCenter().X, Bounds.GetCenter().Y, Bounds.Min.Z);
+		for (FVector& Point : Positions)
+			Point -= Pivot;
+		return Pivot;
+	}
+
+	TArray<FVector> CalculateNormals(const TArray<FVector>& Points, const TArray<int32>& Tris)
+	{
+		TArray<FVector> Normals;
+		Normals.Init(FVector::ZeroVector, Points.Num());
+		for (int32 I = 0; I + 2 < Tris.Num(); I += 3)
+		{
+			const int32 A = Tris[I], B = Tris[I + 1], C = Tris[I + 2];
+			const FVector Face = FVector::CrossProduct(Points[C] - Points[A], Points[B] - Points[A]).GetSafeNormal();
+			Normals[A] += Face;
+			Normals[B] += Face;
+			Normals[C] += Face;
+		}
+		for (FVector& Normal : Normals)
+			Normal.Normalize();
+		return Normals;
+	}
+
+	const FName BuildingTag(TEXT("GopherGIS.GeneratedBuildings"));
+
+	UProceduralMeshComponent* FindOrCreateBuildingMesh(UWorld& World, const FVector& Pivot)
+	{
+		if (AActor* Actor = FGopherGISBuildingBuilder::FindGenerated(World))
+		{
+			Actor->Modify();
+			Actor->Tags.AddUnique(BuildingTag);
+			auto* Mesh = CastChecked<UProceduralMeshComponent>(Actor->GetRootComponent());
+			Mesh->Modify();
+			return Mesh;
+		}
+
+		FActorSpawnParameters Params;
+		Params.ObjectFlags |= RF_Transactional;
+		AActor* Actor = World.SpawnActor<AActor>(AActor::StaticClass(), FTransform(Pivot), Params);
+		if (!Actor)
+			return nullptr;
+		Actor->Tags.Add(BuildingTag);
+		auto* Component = NewObject<UProceduralMeshComponent>(Actor, TEXT("BuildingsMesh"), RF_Transactional);
+		Actor->SetRootComponent(Component);
+		Actor->AddInstanceComponent(Component);
+		return Component;
+	}
+}
+
+AActor* FGopherGISBuildingBuilder::FindGenerated(UWorld& World)
+{
+	for (AActor* Actor : World.GetCurrentLevel()->Actors)
+	{
+		if (!IsValid(Actor) || Actor->GetClass() != AActor::StaticClass())
+			continue;
+		// Levels saved before the generation tag used this folder and label.
+		if (!Actor->ActorHasTag(BuildingTag) &&
+			!(Actor->GetFolderPath() == FName(TEXT("GopherGIS")) && Actor->GetActorLabel() == TEXT("GopherGIS_Buildings")))
+			continue;
+		auto* Mesh = Cast<UProceduralMeshComponent>(Actor->GetRootComponent());
+		if (Mesh && Mesh->GetFName() == FName(TEXT("BuildingsMesh")))
+			return Actor;
+	}
+	return nullptr;
+}
+
 FGopherGISBuildingResult FGopherGISBuildingBuilder::Build(UWorld* World, const FGopherGISBuildingRequest& Request)
 {
 	FGopherGISBuildingResult Result;
@@ -67,131 +221,42 @@ FGopherGISBuildingResult FGopherGISBuildingBuilder::Build(UWorld* World, const F
 	}
 
 	const FGopherGISBuildingMesh& Mesh = *Request.Buildings;
-	const int32 NumVerts = Mesh.LatLonHeight.Num(); //Total vertex count across all buildings
+	TArray<FVector> Positions;
+	const FVector Pivot = CreateBuildingVertices(Request, Positions);
+	TArray<int32> Tris = Mesh.Indices;
+	OrientBuildingFaces(Mesh, Positions, Tris);
+	const TArray<FVector> Normals = CalculateNormals(Positions, Tris);
 
-	// Where the buildings land in the level, as a quick check that they line up with the terrain.
-	FBox WorldBounds(ForceInit);
-	for (const FVector3f& Vertex : Mesh.LatLonHeight)
+	auto* Component = FindOrCreateBuildingMesh(*World, Pivot);
+	if (!Component)
 	{
-		WorldBounds += ToWorld(Request, Vertex);
-	}
-	UE_LOG(LogGopherGISBuildings, Log, TEXT("%d building triangles, %d vertices. World bounds %s."),
-		Mesh.NumTriangles(), Mesh.LatLonHeight.Num(), *WorldBounds.ToString());
-
-
-	ALandscapeProxy* Landscape = Cast<ALandscapeProxy>(Request.Terrain); //The current generated Landscape, or null if cast fails
-
-	//Given a world position, return terrain surface Z (in cm) under it.
-	auto TerrainZ = [&](const FVector& World3) -> double
-	{
-		//Make sure Landscape exists
-		if (Landscape)
-		{
-			//First try the Complex height source, which matches the rendered surface.
-			TOptional<float> Z = Landscape->GetHeightAtLocation(World3,EHeightfieldSource::Complex);
-			if (!Z.IsSet()) //No data from Complex source yet.
-			{
-				//Use editor source instead.
-				Z = Landscape->GetHeightAtLocation(World3,EHeightfieldSource::Editor);
-			}
-			if (Z.IsSet())
-			{
-				return Z.GetValue();
-			}
-		}
-		return Request.TerrainCenter.Z; //No Landscape or no data, use the terrain's center height
-	};
-
-
-	//Convert every vertex into a world position that sits on the right elevation.
-	TArray<FVector> Positions; //World-space vertex positions.
-	Positions.Reserve(NumVerts); //Allocate, since we know the final count
-	FBox Bounds(ForceInit); //Grow to fit all vertices
-	for (const FVector3f& P : Mesh.LatLonHeight)
-	{
-		FVector W = ToWorld(Request,P); //Gives world x/y from Lat/Lon
-		W.Z = TerrainZ(W) + double(P.Z) * 100.0; //Elevation level at this X/Y + building height
-		Positions.Add(W);
-		Bounds += W; //Expand bounds to include finished position.
+		Result.Message = LOCTEXT("BuildingSpawnFailed", "Unreal could not place the building in the level.");
+		return Result;
 	}
 
-	//Store the Actor Pivot.
-	const FVector Pivot(Bounds.GetCenter().X, Bounds.GetCenter().Y,Bounds.Min.Z);
-	for (FVector& Position : Positions)
-	{
-		Position -= Pivot; //Make every position relative to the pivot.
-	}
-
-
-	constexpr bool bFlipWinding = true;
-	TArray<int32> Tris = Mesh.Indices; //Copies triangle list.
-	if (bFlipWinding) //Only reverse winding order when requested.
-	{
-		//Swap 2nd and 3rd index of every triangle. Flips the front and back sides to make buildings visible.
-		for (int32 t = 0; t + 2 < Tris.Num(); t+=3)
-		{
-			Swap(Tris[t+1],Tris[t+2]);
-		}
-	}
-
-	TArray<FVector> Normals;
-	Normals.Init(FVector::ZeroVector,NumVerts); //Initialize all normal vectors
-	for (int32 t = 0; t + 2 < Tris.Num(); t+=3)
-	{
-		//Face normals
-		const FVector Face = FVector::CrossProduct(
-			Positions[Tris[t+2]] - Positions[Tris[t]],
-			Positions[Tris[t+1]] - Positions[Tris[t]]).GetSafeNormal();
-		Normals[Tris[t]] += Face;
-		Normals[Tris[t+1]] += Face;
-		Normals[Tris[t+2]] += Face;
-	}
-	for (FVector& N : Normals) 
-	{
-		N = N.GetSafeNormal(); //Normalize each accumulated sum into a unit normal.
-	}
-
-
-	//Create the actor
-	FActorSpawnParameters Params;
-	Params.ObjectFlags |= RF_Transactional; //Makes the spawn part of the editor's Undo History
-
-	//Spawn empty actor at pivot position
-	AActor* Actor = World->SpawnActor<AActor>(AActor::StaticClass(),FTransform(Pivot),Params);
-	if (!Actor) //Check for failure
-	{
-		Result.Message = LOCTEXT("BuildingSpawnFailed","Unreal could not place the building in the level.");
-		return Result; //bSuccess doesn't have to be changed, as it begins false.
-	}
-
-	
-	//Procedural mesh component that holds all the building geometry.
-	UProceduralMeshComponent* Component = NewObject<UProceduralMeshComponent>(Actor,TEXT("BuildingsMesh"),RF_Transactional);
-	Component->CreationMethod = EComponentCreationMethod::Instance; //Mark component as added in the editor so it saves w/ the level
-	Actor->SetRootComponent(Component); //Make the mesh the actor's root so it must transform
-	Actor->AddInstanceComponent(Component); //Register as an instance component so it shows in the details panel.
 	// Use the existing walls and roofs for simple queries such as character movement.
 	Component->bUseComplexAsSimpleCollision = true;
 	Component->SetCollisionProfileName(TEXT("BlockAllDynamic"));
-	Component->RegisterComponent(); //Register with the world so it renders/exists physically
-	Actor->SetActorLocation(Pivot); //Re-apply the position now that a root component exists.
-
-
-	//Create mesh section 0 from our arrays.
+	Component->SetCastShadow(true);
+	Component->SetWorldTransform(FTransform(Pivot));
 	Component->CreateMeshSection(0, Positions, Tris, Normals, TArray<FVector2D>(), TArray<FColor>(),
 		TArray<FProcMeshTangent>(), true);
 
-	//Load a simple material and apply it if loaded.
 	if (UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr,
 		TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
 	{
-		Component->SetMaterial(0,Material); //Assign to mesh section 0
+		Component->SetMaterial(0, Material);
 	}
 
-	Actor->SetActorLabel(TEXT("GopherGIS_Buildings")); //Name shown in Outliner
-	Actor->SetFolderPath(TEXT("GopherGIS")); //Outliner folder 
-	Actor->MarkPackageDirty(); //Flag the level as modified
-	Result.SpawnedActors.Add(Actor); //Record the actor in the result
+	// Register only once the mesh has valid bounds for navigation and collision.
+	if (!Component->IsRegistered())
+		Component->RegisterComponent();
+
+	AActor* Actor = Component->GetOwner();
+	Actor->SetActorLabel(TEXT("GopherGIS_Buildings"));
+	Actor->SetFolderPath(TEXT("GopherGIS"));
+	Actor->MarkPackageDirty();
+	Result.SpawnedActors.Add(Actor);
 
 	Result.bSuccess = true;
 	Result.Message = FText::Format(

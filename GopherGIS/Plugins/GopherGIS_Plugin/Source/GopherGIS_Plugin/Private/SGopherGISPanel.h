@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GopherGISLibrary.h"
+#include "GopherGISImagery.h"
 #include "Engine/Texture2D.h"
 #include "Input/Reply.h"
 #include "Styling/SlateBrush.h"
@@ -12,6 +12,7 @@ class SEditableTextBox;
 class SImage;
 class STextBlock;
 class UWorld;
+struct FGopherGISTerrainResult;
 
 class SGopherGISPanel : public SCompoundWidget
 {
@@ -25,7 +26,14 @@ public:
 
 	/** Builds the panel's layout */
 	void Construct(const FArguments& InArgs);
+	virtual ~SGopherGISPanel() override;
 private:
+	void ToggleWalk(ECheckBoxState State);
+	void OnWalkEnded();
+	enum class EPhase { Idle, Fetching, Generating, Walking };
+	EPhase Phase = EPhase::Idle;
+	bool IsIdle() const { return Phase == EPhase::Idle; }
+	FTSTicker::FDelegateHandle PendingWalk;
 	/** Turns the coordinate, width and height into a box and asks GopherGIS for it on a background thread. */
 	FReply OnPreviewClicked();
 
@@ -34,14 +42,13 @@ private:
 
 #if PLATFORM_WINDOWS
 	void StartTerrainExport(UWorld& World);
-	void FinishTerrainExport(UWorld* World, const FString& Heightmap, bool bExported, const FString& Error);
-	void ApplyHeightmap(UWorld& World, const FString& Heightmap);
+	void FinishTerrainExport(UWorld* World, const FString& Heightmap, bool bExported, const FString& Error, const FGopherTerrainImage& Image);
+	FGopherGISTerrainResult ApplyHeightmap(UWorld& World, const FString& Heightmap, const FGopherTerrainImage& Image);
 #endif
 
 	/** Shows a progress message, error, or tile summary below the preview. */
 	void SetStatus(const FText& Text);
-	/** Shows DisplayPixels (imagery plus overlays) if given, and keeps Pixels (clean imagery) for Generate. */
-	bool UpdatePreviewImage(FIntPoint Size, TArray<uint8> Pixels, TArray<uint8> DisplayPixels = TArray<uint8>());
+	void ShowPreview(FGopherGISPreview Result);
 
 	/** Parses "latitude, longitude". */
 	static bool ParseLatLon(const FString& Text, double& OutLat, double& OutLon);
@@ -57,14 +64,9 @@ private:
 	TSharedPtr<SImage> PreviewImage;
 	FVector4d PreviewBoundsDegrees = FVector4d(0, 0, 0, 0);
 	FVector4d PreviewExportArea = FVector4d(0, 0, 0, 0); // Center lat/lon, then width/height in miles
-	FBox2D PreviewUVs = FBox2D(ForceInit);
-	FIntPoint PreviewSize = FIntPoint::ZeroValue;
-	TArray<uint8> PreviewPixels;
-	/** Buildings from the last Preview (empty unless Include buildings was checked). */
-	FGopherGISBuildingMesh PreviewBuildings;
-
+	FGopherGISPreview Preview;
 	TSharedPtr<FGopherGISLibrary> Library;
-	bool bIsFetching = false;
-	bool bIsGenerating = false;
 	bool bIncludeBuildings = false;
+	bool bIncludeFirstPerson = false;
+	bool bIncludeSun = false;
 };
