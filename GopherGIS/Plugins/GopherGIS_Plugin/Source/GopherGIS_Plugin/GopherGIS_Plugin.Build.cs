@@ -24,6 +24,7 @@ public class GopherGIS_Plugin : ModuleRules
 			"InputCore",
 			"EditorFramework",
 			"UnrealEd",
+			"LevelEditor",
 			"ToolMenus",
 			"CoreUObject",
 			"Engine",

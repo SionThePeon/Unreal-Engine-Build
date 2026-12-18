@@ -34,16 +34,11 @@ struct FGopherGISBuildingResult
 	TArray<AActor*> SpawnedActors;
 };
 
-/**
- * Turns GopherGIS buildings into Unreal geometry.
- *
- * The data side is done: GopherGIS downloads the OpenStreetMap buildings, the bridge hands
- * them to Unreal as one triangle mesh (FGopherGISBuildingMesh), and Preview outlines them.
- * Build() is where the meshes get made. Use ToLocalCm or ToWorld to place each vertex.
- */
 class FGopherGISBuildingBuilder
 {
 public:
+	static AActor* FindGenerated(UWorld& World);
+
 	/**
 	 * Converts a building vertex (X = latitude, Y = longitude, Z = meters above the ground) to
 	 * centimeters from the terrain's center, in the terrain's own axes: +X east, +Y south, +Z up.
@@ -59,4 +54,8 @@ public:
 
 	/** Creates the building geometry in World. Runs on the game thread inside Generate's Undo transaction. */
 	static FGopherGISBuildingResult Build(UWorld* World, const FGopherGISBuildingRequest& Request);
+
+private:
+	friend class FGopherBuildingFacesTest;
+	static void OrientBuildingFaces(const FGopherGISBuildingMesh& Mesh, TArray<FVector>& Points, TArray<int32>& Tris);
 };

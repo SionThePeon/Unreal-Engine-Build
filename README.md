@@ -54,16 +54,33 @@ Watch how to [open GopherGIS from the toolbar or Window menu](docs/demos/open-go
 1. Open a level and choose **Window > GopherGIS**.
 2. Try `44.972490, -93.235428` in Minneapolis. Set width and height to `0.5` miles each. The panel limits each side to 2 miles.
 3. Check **Include buildings (OpenStreetMap)** if you want buildings. Click **Preview**. Yellow lines show where buildings will go. They won't appear on the ground texture.
-4. Click **Generate**. The editor centers the view on `GopherGIS_Terrain`. Buildings appear as one actor called `GopherGIS_Buildings`. **Building collision is automatic** and uses the walls and roofs.
-5. Save the level and the new assets in **Content > GopherGIS**.
+4. Optionally check **Sun and Shadows** for directional sunlight or **Start First Person on Generate** to explore on foot. Both default to off. Ambient sky lighting stays on.
+5. Click **Generate**. The editor centers the view on `GopherGIS_Terrain`. Buildings appear as one actor called `GopherGIS_Buildings`. **Building collision is automatic** and uses the walls and roofs.
+6. Stop play if needed, then save the level and the new assets in **Content > GopherGIS**.
 
 Changed the location, size or building selection? Click **Preview** again before generating.
+
+### Exploring on foot
+
+Use a perspective viewport. Generate waits for the Landscape and satellite texture before starting a temporary Play In Editor session. The player starts near the center on walkable ground, with a fallback above the center when a roof blocks the way.
+
+| Input | Action |
+|---|---|
+| WASD and mouse | Walk and look around |
+| Hold Left Shift | Sprint |
+| Space | Jump |
+| Escape | Release the mouse |
+| Click the viewport | Resume movement |
+
+Uncheck **Start First Person on Generate** to cancel a pending start or end the current walk. The editor restores the viewport when play ends. The character is temporary.
 
 ### Generating again
 
 Generate updates the existing Landscape's base elevation. Use a separate Landscape edit layer for any sculpting you want to keep. Older projects with a GopherGIS plane get a Landscape in its place.
 
-Each time you generate buildings, the plugin adds a new actor. Remove the old buildings in the Outliner first if you're replacing them. This also applies to buildings made before collision was added. Unchecking the box leaves existing buildings in the level.
+When building data is available, Generate updates the existing `GopherGIS_Buildings` mesh in the current level. Unchecking buildings leaves the existing mesh in place. Older duplicate actors are left untouched.
+
+Generate requests higher-resolution imagery for the ground, up to 4096 pixels per side. If coverage is incomplete, it uses the clean preview image. The panel reports which texture was used.
 
 ## Troubleshooting
 
